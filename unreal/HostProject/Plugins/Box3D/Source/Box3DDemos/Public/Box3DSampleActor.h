@@ -9,8 +9,10 @@ THIRD_PARTY_INCLUDES_END
 
 #include "Box3DSampleActor.generated.h"
 
+class ABox3DBodyActor;
 class UBox3DInstancedBodiesComponent;
 class UBox3DWorldSubsystem;
+class UStaticMesh;
 class UStaticMeshComponent;
 
 /**
@@ -36,7 +38,28 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Box3D")
 	FVector GroundHalfExtent = FVector(10000.0, 10000.0, 100.0);
 
+	/**
+	 * Spawn one ABox3DBodyActor per body instead of ISM instances. Slower for
+	 * large scenes, but required for Take Recorder tier-1 recording: actor
+	 * sources cannot see ISM instances. Keep scene parameters small (a few
+	 * hundred bodies) in this mode.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Box3D|Recording")
+	bool bUseActorBodies = false;
+
+	/**
+	 * When set (with bUseActorBodies), the Box3DEditor module automatically
+	 * adds every body actor as a Take Recorder source and starts recording as
+	 * PIE begins; recording stops when PIE ends.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Box3D|Recording")
+	bool bAutoRecordTake = false;
+
 	UBox3DInstancedBodiesComponent* GetBodies() const { return Bodies; }
+	const TArray<TObjectPtr<ABox3DBodyActor>>& GetBodyActors() const { return BodyActors; }
+
+	/** Body handle for the Nth AddBox/AddSphere call, valid in both modes. */
+	b3BodyId GetBodyIdAt(int32 Index) const;
 
 protected:
 	virtual void BeginPlay() override;
@@ -62,5 +85,17 @@ protected:
 	TObjectPtr<UBox3DWorldSubsystem> Subsystem;
 
 private:
+	int32 AddBodyActor(const FVector& RelCenter, const FQuat& Rotation, bool bSphere, const FVector& HalfExtentCm,
+		float Density, float Friction, float Restitution);
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ABox3DBodyActor>> BodyActors;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> CubeMesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> SphereMesh;
+
 	b3BodyId GroundBodyId = b3_nullBodyId;
 };

@@ -42,7 +42,7 @@ void ABox3DDominoesDemo::CreateRing(double RadiusMeters)
 		{
 			// Tangential shove on the first domino, applied at its top edge.
 			// 25 N*s upstream = 2500 in UE's kg*cm/s (ToB3Vector rescales).
-			const b3BodyId BodyId = GetBodies()->GetBox3DBodyId(Index);
+			const b3BodyId BodyId = GetBodyIdAt(Index);
 			b3Body_ApplyLinearImpulse(BodyId,
 				Box3DMath::ToB3Vector(FVector(0.0, 2500.0, 0.0)),
 				Box3DMath::ToB3Pos(GetActorLocation() + Pos + FVector(0, 0, 80.0)),

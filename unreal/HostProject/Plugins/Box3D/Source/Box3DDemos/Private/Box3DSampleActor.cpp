@@ -1,5 +1,9 @@
 #include "Box3DSampleActor.h"
+#include "Box3DBodyActor.h"
+#include "Box3DBodyComponent.h"
+#include "Box3DBoxShapeComponent.h"
 #include "Box3DInstancedBodiesComponent.h"
+#include "Box3DSphereShapeComponent.h"
 #include "Box3DMath.h"
 #include "Box3DRuntimeLog.h"
 #include "Box3DWorldSubsystem.h"
@@ -28,11 +32,17 @@ ABox3DSampleActor::ABox3DSampleActor()
 	GroundMesh->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
 	GroundMesh->SetGenerateOverlapEvents(false);
 
-	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
-	if (CubeMesh.Succeeded())
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (CubeFinder.Succeeded())
 	{
-		Bodies->SetStaticMesh(CubeMesh.Object);
-		GroundMesh->SetStaticMesh(CubeMesh.Object);
+		CubeMesh = CubeFinder.Object;
+		Bodies->SetStaticMesh(CubeMesh);
+		GroundMesh->SetStaticMesh(CubeMesh);
+	}
+	if (SphereFinder.Succeeded())
+	{
+		SphereMesh = SphereFinder.Object;
 	}
 }
 
@@ -82,12 +92,68 @@ void ABox3DSampleActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 int32 ABox3DSampleActor::AddBox(const FVector& RelCenter, const FQuat& Rotation, const FVector& HalfExtentCm,
 	float Density, float Friction, float Restitution)
 {
+	if (bUseActorBodies)
+	{
+		return AddBodyActor(RelCenter, Rotation, /*bSphere*/ false, HalfExtentCm, Density, Friction, Restitution);
+	}
 	const FTransform Transform(Rotation, GetActorLocation() + RelCenter, HalfExtentCm * 2.0 / 100.0);
 	return Bodies->AddBox3DInstance(Transform, EBox3DShapeKind::Box, HalfExtentCm, Density, Friction, Restitution);
 }
 
 int32 ABox3DSampleActor::AddSphere(const FVector& RelCenter, float RadiusCm, float Density)
 {
+	if (bUseActorBodies)
+	{
+		return AddBodyActor(RelCenter, FQuat::Identity, /*bSphere*/ true, FVector(RadiusCm), Density, 0.6f, 0.0f);
+	}
 	const FTransform Transform(FQuat::Identity, GetActorLocation() + RelCenter, FVector(RadiusCm * 2.0 / 100.0));
 	return Bodies->AddBox3DInstance(Transform, EBox3DShapeKind::Sphere, FVector(RadiusCm), Density);
+}
+
+int32 ABox3DSampleActor::AddBodyActor(const FVector& RelCenter, const FQuat& Rotation, bool bSphere,
+	const FVector& HalfExtentCm, float Density, float Friction, float Restitution)
+{
+	const FTransform Transform(Rotation, GetActorLocation() + RelCenter);
+	ABox3DBodyActor* BodyActor = GetWorld()->SpawnActorDeferred<ABox3DBodyActor>(ABox3DBodyActor::StaticClass(), Transform);
+	if (!BodyActor)
+	{
+		return INDEX_NONE;
+	}
+
+	if (UStaticMesh* Mesh = bSphere ? SphereMesh.Get() : CubeMesh.Get())
+	{
+		BodyActor->GetMeshComponent()->SetStaticMesh(Mesh);
+	}
+	BodyActor->GetMeshComponent()->SetRelativeScale3D(HalfExtentCm * 2.0 / 100.0);
+
+	UBox3DShapeComponent* Shape;
+	if (bSphere)
+	{
+		UBox3DSphereShapeComponent* Sphere = NewObject<UBox3DSphereShapeComponent>(BodyActor);
+		Sphere->Radius = HalfExtentCm.X;
+		Shape = Sphere;
+	}
+	else
+	{
+		UBox3DBoxShapeComponent* Box = NewObject<UBox3DBoxShapeComponent>(BodyActor);
+		Box->HalfExtent = HalfExtentCm;
+		Shape = Box;
+	}
+	Shape->Density = Density;
+	Shape->Friction = Friction;
+	Shape->Restitution = Restitution;
+	Shape->AttachToComponent(BodyActor->GetBodyComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+	Shape->RegisterComponent();
+
+	BodyActor->FinishSpawning(Transform);
+	return BodyActors.Add(BodyActor);
+}
+
+b3BodyId ABox3DSampleActor::GetBodyIdAt(int32 Index) const
+{
+	if (bUseActorBodies)
+	{
+		return BodyActors.IsValidIndex(Index) ? BodyActors[Index]->GetBodyComponent()->GetBodyId() : b3_nullBodyId;
+	}
+	return Bodies->GetBox3DBodyId(Index);
 }

@@ -14,6 +14,10 @@
 		{
 			"Name": "Box3D",
 			"Enabled": true
+		},
+		{
+			"Name": "Takes",
+			"Enabled": true
 		}
 	]
 }

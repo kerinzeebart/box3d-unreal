@@ -14,12 +14,17 @@ public class Box3DEditor : ModuleRules
 			"Box3DRuntime"
 		});
 
-		// Take Recorder / Sequencer modules (LevelSequence, MovieScene, TakesCore,
-		// TakeRecorder, ...) are added in Phase 3 after verifying their names
-		// against the installed 5.8 engine (see PLAN.md).
+		// Take module names verified against UE 5.8:
+		// Engine/Plugins/VirtualProduction/Takes/Source (UTakeRecorderSubsystem
+		// lives in TakeRecorder). Tier-2 recorder work will add
+		// TakeTrackRecorders/TakeMovieScene.
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"UnrealEd"
+			"UnrealEd",
+			"Box3DDemos",
+			"LevelSequence",
+			"TakesCore",
+			"TakeRecorder"
 		});
 	}
 }
