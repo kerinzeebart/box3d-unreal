@@ -1,4 +1,6 @@
 #include "Box3DWorldSubsystem.h"
+#include "Box3DBodyTypes.h"
+#include "Box3DMath.h"
 #include "Box3DRuntimeLog.h"
 #include "HAL/PlatformMisc.h"
 
@@ -8,24 +10,43 @@ THIRD_PARTY_INCLUDES_END
 
 static TAutoConsoleVariable<bool> CVarBox3DSmokeTest(
 	TEXT("box3d.SmokeTest"),
-	true,
+	false,
 	TEXT("Spawn a falling sphere over a static ground when a Box3D world is created and log its settling height."));
+
+static TAutoConsoleVariable<float> CVarBox3DHz(
+	TEXT("box3d.Hz"),
+	60.0f,
+	TEXT("Fixed simulation frequency (steps per second). Read at world creation."));
+
+static TAutoConsoleVariable<int32> CVarBox3DSubSteps(
+	TEXT("box3d.SubSteps"),
+	4,
+	TEXT("Box3D sub-step count per fixed step. Read at world creation."));
+
+static TAutoConsoleVariable<int32> CVarBox3DWorkers(
+	TEXT("box3d.Workers"),
+	0,
+	TEXT("Box3D worker thread count; 0 = physical cores / 2 (clamped to [1,8]). Read at world creation."));
 
 void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 
+	FixedTimeStep = 1.0f / FMath::Clamp(CVarBox3DHz.GetValueOnGameThread(), 15.0f, 240.0f);
+	SubStepCount = FMath::Clamp(CVarBox3DSubSteps.GetValueOnGameThread(), 1, 16);
+
+	const int32 RequestedWorkers = CVarBox3DWorkers.GetValueOnGameThread();
+	const int32 AutoWorkers = FMath::Clamp(FPlatformMisc::NumberOfCoresIncludingHyperthreads() / 2, 1, 8);
+
 	b3WorldDef WorldDef = b3DefaultWorldDef();
-	// Phase 0 keeps UE's Z-up; full cm/handedness conversion arrives with Box3DMath.h.
-	WorldDef.gravity = { 0.0f, 0.0f, -9.81f };
-	// Performance cores only; Box3D gains little from hyperthreads/E-cores.
-	WorldDef.workerCount = FMath::Clamp(FPlatformMisc::NumberOfCoresIncludingHyperthreads() / 2, 1, 8);
+	WorldDef.gravity = Box3DMath::ToB3Vector(FVector(0.0, 0.0, GetWorld()->GetGravityZ()));
+	WorldDef.workerCount = RequestedWorkers > 0 ? RequestedWorkers : AutoWorkers;
 
 	WorldId = b3CreateWorld(&WorldDef);
 	checkf(b3World_IsValid(WorldId), TEXT("b3CreateWorld failed (128-world limit reached?)"));
 
-	UE_LOG(LogBox3D, Log, TEXT("Box3D world created for %s (workers=%u, worlds alive=%d)"),
-		*GetWorld()->GetName(), WorldDef.workerCount, b3GetWorldCount());
+	UE_LOG(LogBox3D, Log, TEXT("Box3D world created for %s (%.0f Hz, %d substeps, workers=%u, worlds alive=%d)"),
+		*GetWorld()->GetName(), 1.0f / FixedTimeStep, SubStepCount, WorldDef.workerCount, b3GetWorldCount());
 
 	if (CVarBox3DSmokeTest.GetValueOnGameThread())
 	{
@@ -68,6 +89,9 @@ void UBox3DWorldSubsystem::Tick(float DeltaTime)
 		StepOnce();
 		Accumulator -= FixedTimeStep;
 	}
+
+	// Render interpolation: components lerp prev->curr fixed-step poses.
+	OnSyncRender.Broadcast(Accumulator / FixedTimeStep);
 }
 
 void UBox3DWorldSubsystem::StepOnce()
@@ -78,30 +102,54 @@ void UBox3DWorldSubsystem::StepOnce()
 
 	++StepCount;
 
-	// Poll-after-step is the only supported event model; this also exercises
-	// the path the transform-sync components will use.
-	const b3BodyEvents BodyEvents = b3World_GetBodyEvents(WorldId);
-	TotalMoveEvents += BodyEvents.moveCount;
+	DispatchBodyEvents();
 
-	// Phase 0 exit criterion: prove 60 steps ran and the simulation moved.
-	if (StepCount == 60)
+	if (OnContactEvents.IsBound())
+	{
+		const b3ContactEvents Events = b3World_GetContactEvents(WorldId);
+		if (Events.beginCount > 0 || Events.endCount > 0 || Events.hitCount > 0)
+		{
+			OnContactEvents.Broadcast(*this, Events);
+		}
+	}
+	if (OnSensorEvents.IsBound())
+	{
+		const b3SensorEvents Events = b3World_GetSensorEvents(WorldId);
+		OnSensorEvents.Broadcast(*this, Events);
+	}
+
+	OnPostStep.Broadcast(*this, StepCount);
+
+	// Smoke-test logging (box3d.SmokeTest 1): prove stepping and event flow.
+	if (StepCount == 60 && b3Body_IsValid(SmokeSphereBodyId))
 	{
 		const b3Counters Counters = b3World_GetCounters(WorldId);
-		UE_LOG(LogBox3D, Log, TEXT("Box3D smoke: 60 steps done, bodies=%d, move events so far=%lld"),
-			Counters.bodyCount, TotalMoveEvents);
+		const b3Pos Position = b3Body_GetPosition(SmokeSphereBodyId);
+		UE_LOG(LogBox3D, Log, TEXT("Box3D smoke: 60 steps, bodies=%d, move events=%lld, sphere at (%.3f, %.3f, %.3f) m"),
+			Counters.bodyCount, TotalMoveEvents, Position.x, Position.y, Position.z);
+	}
+}
 
-		if (b3Body_IsValid(SmokeSphereBodyId))
+void UBox3DWorldSubsystem::DispatchBodyEvents()
+{
+	const b3BodyEvents Events = b3World_GetBodyEvents(WorldId);
+	TotalMoveEvents += Events.moveCount;
+
+	for (int32 i = 0; i < Events.moveCount; ++i)
+	{
+		const b3BodyMoveEvent& Move = Events.moveEvents[i];
+		if (const FBox3DBodyUserData* UserData = static_cast<const FBox3DBodyUserData*>(Move.userData))
 		{
-			const b3Pos Position = b3Body_GetPosition(SmokeSphereBodyId);
-			UE_LOG(LogBox3D, Log, TEXT("Box3D smoke: sphere at (%.3f, %.3f, %.3f) m after 1 sim second (started at z=5)"),
-				Position.x, Position.y, Position.z);
+			if (UserData->Sink)
+			{
+				UserData->Sink->OnBox3DBodyMoved(UserData->InstanceIndex, Move.transform, Move.fellAsleep);
+			}
 		}
 	}
 }
 
 void UBox3DWorldSubsystem::CreateSmokeTestScene()
 {
-	// Static ground: 100 x 100 x 1 m box centered at z = -0.5 (top face at z = 0).
 	b3BodyDef GroundDef = b3DefaultBodyDef();
 	GroundDef.type = b3_staticBody;
 	GroundDef.position = { 0.0, 0.0, -0.5 };
@@ -111,7 +159,6 @@ void UBox3DWorldSubsystem::CreateSmokeTestScene()
 	b3ShapeDef GroundShapeDef = b3DefaultShapeDef();
 	b3CreateHullShape(GroundId, &GroundShapeDef, &GroundHull.base);
 
-	// Dynamic sphere dropped from 5 m; should settle at z == radius.
 	b3BodyDef SphereDef = b3DefaultBodyDef();
 	SphereDef.type = b3_dynamicBody;
 	SphereDef.position = { 0.0, 0.0, 5.0 };
