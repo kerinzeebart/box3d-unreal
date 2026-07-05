@@ -170,4 +170,46 @@ bool FBox3DParityGizmoWritebackTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DStaticMobilityTest, "Box3D.Parity.StaticMobilityMeshBecomesMovable", Box3DParityTestFlags)
+bool FBox3DStaticMobilityTest::RunTest(const FString& Parameters)
+{
+	// A cube placed from the Place Actors panel is a StaticMeshActor with
+	// STATIC mobility. Native Simulate Physics promotes mobility to Movable;
+	// a dynamic Box3D body must do the same or UE refuses every move with
+	// "Mobility ... has to be 'Movable'" and the mesh never falls.
+	UWorld* World = CreateParityTestWorld(TEXT("Box3DMobilityTest"));
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		SpawnGroundSlab(World);
+
+		AActor* CubeActor = World->SpawnActor<AActor>();
+		UStaticMeshComponent* MeshRoot = NewObject<UStaticMeshComponent>(CubeActor);
+		MeshRoot->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+		MeshRoot->SetMobility(EComponentMobility::Static);
+		CubeActor->SetRootComponent(MeshRoot);
+		MeshRoot->SetWorldLocation(FVector(0, 0, 200.0));
+		MeshRoot->RegisterComponent();
+
+		UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(CubeActor);
+		Body->BodyType = EBox3DBodyType::Dynamic;
+		Body->AttachToComponent(MeshRoot, FAttachmentTransformRules::KeepRelativeTransform);
+		Body->RegisterComponent();
+
+		bOk &= TestEqual(TEXT("Mobility promoted to Movable"), MeshRoot->Mobility.GetValue(), EComponentMobility::Movable);
+
+		for (int32 i = 0; i < 240; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+		bOk &= TestEqual(TEXT("Cube fell and rests at half height"), CubeActor->GetActorLocation().Z, 50.0, 2.0);
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

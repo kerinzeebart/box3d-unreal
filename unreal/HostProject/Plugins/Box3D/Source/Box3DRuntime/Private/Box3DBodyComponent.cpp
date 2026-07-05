@@ -75,6 +75,17 @@ void UBox3DBodyComponent::CreateBody()
 	UserData.InstanceIndex = INDEX_NONE;
 
 	USceneComponent* Driven = GetDrivenComponent();
+
+	// Same behavior as ticking native Simulate Physics: a simulated body must
+	// be Movable or UE refuses every transform update ("Mobility ... has to be
+	// 'Movable'"). Cubes placed from the Place Actors panel default to Static.
+	if (BodyType != EBox3DBodyType::Static && Driven->Mobility != EComponentMobility::Movable)
+	{
+		UE_LOG(LogBox3D, Log, TEXT("%s: promoting %s to Movable mobility so Box3D can move it"),
+			*GetPathName(), *Driven->GetName());
+		Driven->SetMobility(EComponentMobility::Movable);
+	}
+
 	const FTransform WorldTransform = Driven->GetComponentTransform();
 
 	b3BodyDef Def = b3DefaultBodyDef();
