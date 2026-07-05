@@ -90,4 +90,32 @@ bool FBox3DDemoActorsTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DEditorPreviewTest, "Box3D.Demos.EditorPreviewShowsScene", Box3DDemoTestFlags)
+bool FBox3DEditorPreviewTest::RunTest(const FString& Parameters)
+{
+	// In a non-game (editor) world the demo must show its scene as visual-only
+	// instances via OnConstruction -- no Box3D bodies (no subsystem exists), but
+	// the tower is visible before Simulate is pressed. UE-physics authoring parity.
+	UWorld* World = UWorld::CreateWorld(EWorldType::Editor, false, TEXT("Box3DPreviewTest"));
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Editor);
+	WorldContext.SetCurrentWorld(World);
+
+	bool bOk = true;
+	{
+		ABox3DBoxStackDemo* Stack = World->SpawnActor<ABox3DBoxStackDemo>();
+		bOk &= TestNotNull(TEXT("Spawned in editor world"), Stack);
+		if (Stack)
+		{
+			bOk &= TestEqual(TEXT("Preview instance count"), Stack->GetBodies()->GetInstanceCount(), Stack->BoxCount);
+			bOk &= TestEqual(TEXT("No physics bodies in preview"), Stack->GetBodies()->GetBox3DBodyCount(), 0);
+			bOk &= TestNull(TEXT("No subsystem in editor world"), World->GetSubsystem<UBox3DWorldSubsystem>());
+		}
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

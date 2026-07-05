@@ -38,7 +38,7 @@ void ABox3DDominoesDemo::CreateRing(double RadiusMeters)
 		const FQuat Yaw(FVector::UpVector, Rad);
 		const int32 Index = AddBox(Pos, Yaw, DominoHalf);
 
-		if (Alpha == 0.0)
+		if (Alpha == 0.0 && !IsPreviewBuild())
 		{
 			// Tangential shove on the first domino, applied at its top edge.
 			// 25 N*s upstream = 2500 in UE's kg*cm/s (ToB3Vector rescales).

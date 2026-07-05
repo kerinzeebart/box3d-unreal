@@ -61,9 +61,16 @@ public:
 	/** Body handle for the Nth AddBox/AddSphere call, valid in both modes. */
 	b3BodyId GetBodyIdAt(int32 Index) const;
 
+	virtual void OnConstruction(const FTransform& Transform) override;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	/** True while BuildScene runs for the editor preview: AddBox/AddSphere only
+	 *  create visual instances, no Box3D bodies. Demos must skip physics calls
+	 *  (impulses, joints) when this is set. */
+	bool IsPreviewBuild() const { return bPreviewBuild; }
 
 	/** Add the demo's bodies via AddBox/AddSphere. Positions in cm, actor-relative. */
 	virtual void BuildScene() PURE_VIRTUAL(ABox3DSampleActor::BuildScene, );
@@ -98,4 +105,5 @@ private:
 	TObjectPtr<UStaticMesh> SphereMesh;
 
 	b3BodyId GroundBodyId = b3_nullBodyId;
+	bool bPreviewBuild = false;
 };

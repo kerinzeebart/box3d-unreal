@@ -46,6 +46,24 @@ ABox3DSampleActor::ABox3DSampleActor()
 	}
 }
 
+void ABox3DSampleActor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+
+	// Editor preview (authoring parity): show the whole scene as visual-only
+	// instances before Simulate is pressed. Game worlds build real bodies in
+	// BeginPlay; there is no Box3D subsystem in editor worlds.
+	if (GetWorld() && !GetWorld()->IsGameWorld())
+	{
+		GroundMesh->SetRelativeLocation(FVector(0, 0, -GroundHalfExtent.Z));
+		GroundMesh->SetRelativeScale3D(GroundHalfExtent * 2.0 / 100.0);
+		Bodies->ClearInstances();
+		bPreviewBuild = true;
+		BuildScene();
+		bPreviewBuild = false;
+	}
+}
+
 void ABox3DSampleActor::BeginPlay()
 {
 	Super::BeginPlay();
@@ -53,6 +71,9 @@ void ABox3DSampleActor::BeginPlay()
 	// Ground top surface at the actor Z (engine cube is 100 cm).
 	GroundMesh->SetRelativeLocation(FVector(0, 0, -GroundHalfExtent.Z));
 	GroundMesh->SetRelativeScale3D(GroundHalfExtent * 2.0 / 100.0);
+
+	// Drop any editor-preview instances carried into the game world duplicate.
+	Bodies->ClearInstances();
 
 	Subsystem = GetWorld()->GetSubsystem<UBox3DWorldSubsystem>();
 	if (!Subsystem)
@@ -92,6 +113,10 @@ void ABox3DSampleActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 int32 ABox3DSampleActor::AddBox(const FVector& RelCenter, const FQuat& Rotation, const FVector& HalfExtentCm,
 	float Density, float Friction, float Restitution)
 {
+	if (bPreviewBuild)
+	{
+		return Bodies->AddInstance(FTransform(Rotation, GetActorLocation() + RelCenter, HalfExtentCm * 2.0 / 100.0), /*bWorldSpace*/ true);
+	}
 	if (bUseActorBodies)
 	{
 		return AddBodyActor(RelCenter, Rotation, /*bSphere*/ false, HalfExtentCm, Density, Friction, Restitution);
@@ -102,6 +127,10 @@ int32 ABox3DSampleActor::AddBox(const FVector& RelCenter, const FQuat& Rotation,
 
 int32 ABox3DSampleActor::AddSphere(const FVector& RelCenter, float RadiusCm, float Density)
 {
+	if (bPreviewBuild)
+	{
+		return Bodies->AddInstance(FTransform(FQuat::Identity, GetActorLocation() + RelCenter, FVector(RadiusCm * 2.0 / 100.0)), /*bWorldSpace*/ true);
+	}
 	if (bUseActorBodies)
 	{
 		return AddBodyActor(RelCenter, FQuat::Identity, /*bSphere*/ true, FVector(RadiusCm), Density, 0.6f, 0.0f);
