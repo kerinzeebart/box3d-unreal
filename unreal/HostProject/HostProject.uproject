@@ -1,0 +1,19 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "",
+	"Description": "Host project for the Box3D plugin",
+	"Modules": [
+		{
+			"Name": "HostProject",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "Box3D",
+			"Enabled": true
+		}
+	]
+}

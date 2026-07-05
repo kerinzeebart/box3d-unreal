@@ -12,3 +12,12 @@ CMakeUserPresets.json
 .tmp/
 .fetchcontent-cache/
 *.b3rec
+build-ue/
+unreal/HostProject/Binaries/
+unreal/HostProject/Intermediate/
+unreal/HostProject/Saved/
+unreal/HostProject/DerivedDataCache/
+unreal/HostProject/Plugins/Box3D/Binaries/
+unreal/HostProject/Plugins/Box3D/Intermediate/
+unreal/HostProject/Plugins/Box3D/Source/Box3DLibrary/lib/
+unreal/HostProject/Plugins/Box3D/Source/Box3DLibrary/include/
