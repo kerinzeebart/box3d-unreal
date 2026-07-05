@@ -1,0 +1,111 @@
+#pragma once
+
+// The ONLY place UE <-> Box3D unit and handedness conversion lives.
+// Never convert coordinates anywhere else (see PLAN.md risk table).
+//
+// UE:    centimeters, Z-up, left-handed,  FVector/FQuat are double
+// Box3D: meters,      Z-up (by choice),   right-handed, b3Pos double / rest float
+//
+// The mapping mirrors the Y axis (reflection M = diag(1,-1,1) across the XZ
+// plane, applied as M * x for points and M * R * M for rotations):
+//   point/vector:  b3 = ( X*s, -Y*s,  Z*s )        s = 0.01 (cm -> m)
+//   direction:     b3 = ( X,   -Y,    Z )           unscaled
+//   quaternion:    b3 = (-qX,   qY,  -qZ,  qW )     axis mirrored via -M
+//   angular vel:   b3 = (-wX,   wY,  -wZ )          pseudovector, rad/s both sides
+// The same formulas apply in both directions (M is its own inverse).
+
+#include "CoreMinimal.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "box3d/math_functions.h"
+THIRD_PARTY_INCLUDES_END
+
+namespace Box3DMath
+{
+	inline constexpr double UEToMeters = 0.01;
+	inline constexpr double MetersToUE = 100.0;
+
+	// --- Points (world positions; double precision on both sides) ---
+
+	FORCEINLINE b3Pos ToB3Pos(const FVector& UE)
+	{
+		return { UE.X * UEToMeters, -UE.Y * UEToMeters, UE.Z * UEToMeters };
+	}
+
+	FORCEINLINE FVector ToUEPos(const b3Pos& B3)
+	{
+		return FVector(B3.x * MetersToUE, -B3.y * MetersToUE, B3.z * MetersToUE);
+	}
+
+	// --- Polar vectors with length units (velocities, offsets, gravity) ---
+
+	FORCEINLINE b3Vec3 ToB3Vector(const FVector& UE)
+	{
+		return { float(UE.X * UEToMeters), float(-UE.Y * UEToMeters), float(UE.Z * UEToMeters) };
+	}
+
+	FORCEINLINE FVector ToUEVector(const b3Vec3& B3)
+	{
+		return FVector(B3.x * MetersToUE, -B3.y * MetersToUE, B3.z * MetersToUE);
+	}
+
+	// --- Unitless directions ---
+
+	FORCEINLINE b3Vec3 ToB3Direction(const FVector& UE)
+	{
+		return { float(UE.X), float(-UE.Y), float(UE.Z) };
+	}
+
+	FORCEINLINE FVector ToUEDirection(const b3Vec3& B3)
+	{
+		return FVector(B3.x, -B3.y, B3.z);
+	}
+
+	// --- Rotations (M * R * M conjugation mirrors the axis: -M * axis) ---
+
+	FORCEINLINE b3Quat ToB3Quat(const FQuat& UE)
+	{
+		return { { float(-UE.X), float(UE.Y), float(-UE.Z) }, float(UE.W) };
+	}
+
+	FORCEINLINE FQuat ToUEQuat(const b3Quat& B3)
+	{
+		return FQuat(-B3.v.x, B3.v.y, -B3.v.z, B3.s);
+	}
+
+	// --- Angular velocity / torque axes (pseudovectors; rad/s, no unit scale) ---
+
+	FORCEINLINE b3Vec3 ToB3AngularVelocity(const FVector& UE)
+	{
+		return { float(-UE.X), float(UE.Y), float(-UE.Z) };
+	}
+
+	FORCEINLINE FVector ToUEAngularVelocity(const b3Vec3& B3)
+	{
+		return FVector(-B3.x, B3.y, -B3.z);
+	}
+
+	// --- Transforms ---
+
+	/** World transform: double-precision translation (Large World Coordinates on both sides). */
+	FORCEINLINE b3WorldTransform ToB3Transform(const FTransform& UE)
+	{
+		return { ToB3Pos(UE.GetLocation()), ToB3Quat(UE.GetRotation()) };
+	}
+
+	FORCEINLINE FTransform ToUETransform(const b3WorldTransform& B3)
+	{
+		return FTransform(ToUEQuat(B3.q), ToUEPos(B3.p));
+	}
+
+	/** Local-space transform (joint frames, shape offsets): float translation. */
+	FORCEINLINE b3Transform ToB3LocalTransform(const FTransform& UE)
+	{
+		return { ToB3Vector(UE.GetLocation()), ToB3Quat(UE.GetRotation()) };
+	}
+
+	FORCEINLINE FTransform ToUELocalTransform(const b3Transform& B3)
+	{
+		return FTransform(ToUEQuat(B3.q), ToUEVector(B3.p));
+	}
+}
