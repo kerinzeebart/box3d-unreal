@@ -1,5 +1,6 @@
 #include "Box3DWorldSubsystem.h"
 #include "Box3DBodyTypes.h"
+#include "Box3DDebugDraw.h"
 #include "Box3DMath.h"
 #include "Box3DRuntimeLog.h"
 #include "HAL/PlatformMisc.h"
@@ -27,6 +28,11 @@ static TAutoConsoleVariable<int32> CVarBox3DWorkers(
 	TEXT("box3d.Workers"),
 	0,
 	TEXT("Box3D worker thread count; 0 = physical cores / 2 (clamped to [1,8]). Read at world creation."));
+
+static TAutoConsoleVariable<bool> CVarBox3DDebugDraw(
+	TEXT("box3d.DebugDraw"),
+	false,
+	TEXT("Draw Box3D debug data (joints, per-shape bounds, contacts) as one-frame debug lines."));
 
 void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -92,6 +98,11 @@ void UBox3DWorldSubsystem::Tick(float DeltaTime)
 
 	// Render interpolation: components lerp prev->curr fixed-step poses.
 	OnSyncRender.Broadcast(Accumulator / FixedTimeStep);
+
+	if (CVarBox3DDebugDraw.GetValueOnGameThread())
+	{
+		Box3DDebugDraw::Draw(GetWorld(), WorldId);
+	}
 }
 
 void UBox3DWorldSubsystem::StepOnce()
