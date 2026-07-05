@@ -163,6 +163,16 @@ void UBox3DWorldSubsystem::DispatchBodyEvents()
 	for (int32 i = 0; i < Events.moveCount; ++i)
 	{
 		const b3BodyMoveEvent& Move = Events.moveEvents[i];
+		// A sink invoked earlier in this loop can destroy OTHER actors (gameplay
+		// reacting to movement); their bodies die synchronously in EndPlay, but
+		// their already-captured move events remain later in this array. The
+		// generation check rejects those so a dead body's userData/sink is never
+		// touched. (Bodies destroyed between ticks are safe without this: the
+		// array is cleared at the start of every b3World_Step.)
+		if (!b3Body_IsValid(Move.bodyId))
+		{
+			continue;
+		}
 		if (const FBox3DBodyUserData* UserData = static_cast<const FBox3DBodyUserData*>(Move.userData))
 		{
 			if (UserData->Sink)
