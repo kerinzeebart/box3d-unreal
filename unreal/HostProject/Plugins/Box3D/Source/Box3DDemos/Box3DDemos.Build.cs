@@ -6,14 +6,16 @@ public class Box3DDemos : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// Deliberately NOT depending on Box3DLibrary: the static lib may only
+		// live in Box3DRuntime (single copy of Box3D global state; see
+		// Box3DRuntime.Build.cs). Headers and b3* symbols come via Box3DRuntime.
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
 			"Engine",
 			"UMG",
-			"Box3DRuntime",
-			"Box3DLibrary"
+			"Box3DRuntime"
 		});
 	}
 }

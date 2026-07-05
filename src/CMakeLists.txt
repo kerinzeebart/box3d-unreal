@@ -102,8 +102,14 @@ set(BOX3D_INCLUDE_FILES
 
 # Hide internal functions
 # https://gcc.gnu.org/wiki/Visibility
-set(CMAKE_C_VISIBILITY_PRESET hidden)
-set(CMAKE_VISIBILITY_INLINES_HIDDEN 1)
+# The Unreal plugin builds with this OFF: the static lib is linked into one
+# UE module (Box3DRuntime) whose dylib must re-export the b3 API to sibling
+# modules, which requires default symbol visibility.
+option(BOX3D_HIDDEN_SYMBOL_VISIBILITY "Compile with hidden symbol visibility" ON)
+if (BOX3D_HIDDEN_SYMBOL_VISIBILITY)
+	set(CMAKE_C_VISIBILITY_PRESET hidden)
+	set(CMAKE_VISIBILITY_INLINES_HIDDEN 1)
+endif()
 
 add_library(box3d ${BOX3D_SOURCE_FILES} ${BOX3D_INCLUDE_FILES})
 
