@@ -14,13 +14,31 @@ class UBox3DShapeComponent;
 class UBox3DWorldSubsystem;
 
 /**
- * Owns one Box3D rigid body. The component's world transform seeds the body;
- * after every fixed step the body's new pose is received via move events and
- * the component's transform is interpolated toward it on render frames.
+ * Owns one Box3D rigid body. The driven component's world transform seeds the
+ * body; after every fixed step the body's new pose is received via move events
+ * and the driven component's transform is interpolated toward it on render
+ * frames.
  *
- * Attach UBox3DShapeComponent children to define collision. Dynamic bodies
+ * Driven component: when this component IS the owner's root it drives itself;
+ * otherwise it drives the OWNER'S ROOT (see GetDrivenComponent) so that adding
+ * a body component to an existing mesh actor moves the whole actor —
+ * UE-physics-like authoring.
+ *
+ * External moves (editor gizmo during Simulate, SetActorLocation from script)
+ * of the driven component are written back to Box3D: the body is teleported to
+ * the new pose, its velocities are zeroed, and it is woken.
+ *
+ * Attach UBox3DShapeComponent children to define collision. If there are no
+ * shape children and the driven component is a UStaticMeshComponent, a box
+ * shape is auto-derived from the mesh's local bounds. Otherwise dynamic bodies
  * with no shapes get unit mass and no collision (Box3D default) — a warning
  * is logged.
+ *
+ * v1 limitation: explicit shape children compute their local offset relative
+ * to THIS component (UBox3DShapeComponent::GetShapeLocalTransform), not the
+ * driven component. When root-driving, keep this component at the root's
+ * origin (identity relative transform) or shape offsets will be biased; the
+ * auto-shape path uses the driven component and is unaffected.
  */
 UCLASS(ClassGroup = (Box3D), meta = (BlueprintSpawnableComponent))
 class BOX3DRUNTIME_API UBox3DBodyComponent : public USceneComponent, public IBox3DBodyEventSink
@@ -43,6 +61,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D")
 	bool bEnableSleep = true;
 
+	/** Continuous collision (fast-moving projectiles). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D")
+	bool bIsBullet = false;
+
 	/** Initial linear velocity in UE units (cm/s). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D")
 	FVector InitialLinearVelocity = FVector::ZeroVector;
@@ -61,6 +83,16 @@ public:
 	// IBox3DBodyEventSink
 	virtual void OnBox3DBodyMoved(int32 InstanceIndex, const b3WorldTransform& NewTransform, bool bFellAsleep) override;
 
+	/**
+	 * The scene component this body reads its pose from and writes simulation
+	 * results to: this component when it is the owner's root (or has no
+	 * owner), otherwise the owner's root component. Never returns null.
+	 */
+	USceneComponent* GetDrivenComponent() const;
+
+	/** World transform of the driven component — the frame the b3 body lives in. */
+	FTransform GetBodyFrameTransform() const;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -69,6 +101,9 @@ private:
 	void CreateBody();
 	void DestroyBody();
 	void HandleSyncRender(float Alpha);
+	void ApplySimTransform(const FTransform& NewTransform);
+	void HandleDrivenTransformUpdated(USceneComponent* UpdatedComponent, EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport);
+	bool TryCreateAutoShape(USceneComponent* Driven);
 
 	b3BodyId BodyId = b3_nullBodyId;
 	FBox3DBodyUserData UserData;
@@ -86,4 +121,14 @@ private:
 	FTransform CurrStepTransform;
 	bool bHasPendingMotion = false;
 	bool bHasEverMoved = false;
+
+	// Component whose TransformUpdated we subscribed to in CreateBody (the
+	// driven component at that time); the owner's root can be reassigned, so
+	// unsubscribe must target the same object.
+	TWeakObjectPtr<USceneComponent> ObservedComponent;
+	FDelegateHandle TransformUpdatedHandle;
+
+	// True while WE are writing the driven component's transform (sleep snap,
+	// render sync) so the TransformUpdated write-back ignores our own moves.
+	bool bApplyingSimTransform = false;
 };

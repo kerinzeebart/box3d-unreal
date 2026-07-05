@@ -3,6 +3,9 @@
 #include "Box3DRuntimeLog.h"
 #include "Box3DShapeComponent.h"
 #include "Box3DWorldSubsystem.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/Actor.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
@@ -24,6 +27,24 @@ namespace
 bool UBox3DBodyComponent::HasValidBody() const
 {
 	return b3Body_IsValid(BodyId);
+}
+
+USceneComponent* UBox3DBodyComponent::GetDrivenComponent() const
+{
+	if (const AActor* Owner = GetOwner())
+	{
+		USceneComponent* Root = Owner->GetRootComponent();
+		if (Root && Root != this)
+		{
+			return Root;
+		}
+	}
+	return const_cast<UBox3DBodyComponent*>(this);
+}
+
+FTransform UBox3DBodyComponent::GetBodyFrameTransform() const
+{
+	return GetDrivenComponent()->GetComponentTransform();
 }
 
 void UBox3DBodyComponent::BeginPlay()
@@ -53,7 +74,8 @@ void UBox3DBodyComponent::CreateBody()
 	UserData.Sink = this;
 	UserData.InstanceIndex = INDEX_NONE;
 
-	const FTransform WorldTransform = GetComponentTransform();
+	USceneComponent* Driven = GetDrivenComponent();
+	const FTransform WorldTransform = Driven->GetComponentTransform();
 
 	b3BodyDef Def = b3DefaultBodyDef();
 	Def.type = ToB3BodyType(BodyType);
@@ -63,6 +85,7 @@ void UBox3DBodyComponent::CreateBody()
 	Def.angularDamping = AngularDamping;
 	Def.gravityScale = GravityScale;
 	Def.enableSleep = bEnableSleep;
+	Def.isBullet = bIsBullet;
 	Def.linearVelocity = Box3DMath::ToB3Vector(InitialLinearVelocity);
 	Def.angularVelocity = Box3DMath::ToB3AngularVelocity(InitialAngularVelocity);
 	Def.userData = &UserData;
@@ -82,7 +105,15 @@ void UBox3DBodyComponent::CreateBody()
 		}
 	}
 
-	if (BodyType == EBox3DBodyType::Dynamic && Shapes.Num() == 0)
+	// No explicit shapes: derive a box from the driven static mesh's bounds so
+	// "add a body component to a mesh actor and press Simulate" needs no setup.
+	bool bHasAutoShape = false;
+	if (Shapes.Num() == 0)
+	{
+		bHasAutoShape = TryCreateAutoShape(Driven);
+	}
+
+	if (BodyType == EBox3DBodyType::Dynamic && Shapes.Num() == 0 && !bHasAutoShape)
 	{
 		UE_LOG(LogBox3D, Warning, TEXT("%s: dynamic body has no shape components yet; it will not collide until shapes register"),
 			*GetPathName());
@@ -92,10 +123,22 @@ void UBox3DBodyComponent::CreateBody()
 	{
 		SyncRenderHandle = Subsystem->OnSyncRender.AddUObject(this, &UBox3DBodyComponent::HandleSyncRender);
 	}
+
+	// External moves of the driven component (editor gizmo during Simulate,
+	// SetActorLocation from script) are pushed back into Box3D.
+	ObservedComponent = Driven;
+	TransformUpdatedHandle = Driven->TransformUpdated.AddUObject(this, &UBox3DBodyComponent::HandleDrivenTransformUpdated);
 }
 
 void UBox3DBodyComponent::DestroyBody()
 {
+	USceneComponent* Observed = ObservedComponent.Get();
+	if (Observed && TransformUpdatedHandle.IsValid())
+	{
+		Observed->TransformUpdated.Remove(TransformUpdatedHandle);
+	}
+	TransformUpdatedHandle.Reset();
+	ObservedComponent.Reset();
 	if (Subsystem && SyncRenderHandle.IsValid())
 	{
 		Subsystem->OnSyncRender.Remove(SyncRenderHandle);
@@ -131,7 +174,7 @@ void UBox3DBodyComponent::OnBox3DBodyMoved(int32 /*InstanceIndex*/, const b3Worl
 {
 	PrevStepTransform = bHasEverMoved ? CurrStepTransform : Box3DMath::ToUETransform(NewTransform);
 	CurrStepTransform = Box3DMath::ToUETransform(NewTransform);
-	CurrStepTransform.SetScale3D(GetComponentTransform().GetScale3D());
+	CurrStepTransform.SetScale3D(GetBodyFrameTransform().GetScale3D());
 	PrevStepTransform.SetScale3D(CurrStepTransform.GetScale3D());
 	bHasEverMoved = true;
 	bHasPendingMotion = true;
@@ -139,7 +182,7 @@ void UBox3DBodyComponent::OnBox3DBodyMoved(int32 /*InstanceIndex*/, const b3Worl
 	if (bFellAsleep)
 	{
 		// Snap to the final pose; no interpolation while asleep.
-		SetWorldTransform(CurrStepTransform, false, nullptr, ETeleportType::TeleportPhysics);
+		ApplySimTransform(CurrStepTransform);
 		bHasPendingMotion = false;
 	}
 }
@@ -153,5 +196,79 @@ void UBox3DBodyComponent::HandleSyncRender(float Alpha)
 
 	FTransform Blended;
 	Blended.Blend(PrevStepTransform, CurrStepTransform, Alpha);
-	SetWorldTransform(Blended, false, nullptr, ETeleportType::TeleportPhysics);
+	ApplySimTransform(Blended);
+}
+
+void UBox3DBodyComponent::ApplySimTransform(const FTransform& NewTransform)
+{
+	// Guarded so HandleDrivenTransformUpdated ignores our own writes.
+	bApplyingSimTransform = true;
+	GetDrivenComponent()->SetWorldTransform(NewTransform, false, nullptr, ETeleportType::TeleportPhysics);
+	bApplyingSimTransform = false;
+}
+
+void UBox3DBodyComponent::HandleDrivenTransformUpdated(
+	USceneComponent* UpdatedComponent, EUpdateTransformFlags /*UpdateTransformFlags*/, ETeleportType /*Teleport*/)
+{
+	if (bApplyingSimTransform || !UpdatedComponent || !b3Body_IsValid(BodyId))
+	{
+		return;
+	}
+	if (Subsystem && Subsystem->IsStepping())
+	{
+		// Never touch the b3 world mid-step; the step's own move event will
+		// overwrite this pose anyway.
+		return;
+	}
+
+	// External move (editor gizmo during Simulate, SetActorLocation from
+	// script): teleport the body there, kill its momentum, and wake it so the
+	// simulation resumes from the authored pose.
+	const FTransform NewWorld = UpdatedComponent->GetComponentTransform();
+	b3Body_SetTransform(BodyId, Box3DMath::ToB3Pos(NewWorld.GetLocation()), Box3DMath::ToB3Quat(NewWorld.GetRotation()));
+	b3Body_SetLinearVelocity(BodyId, b3Vec3_zero);
+	b3Body_SetAngularVelocity(BodyId, b3Vec3_zero);
+	b3Body_SetAwake(BodyId, true);
+
+	// Reset interpolation history so render sync does not blend back toward
+	// the pre-teleport pose.
+	PrevStepTransform = NewWorld;
+	CurrStepTransform = NewWorld;
+	bHasPendingMotion = false;
+}
+
+bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
+{
+	const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Driven);
+	if (!MeshComponent || !MeshComponent->GetStaticMesh())
+	{
+		return false;
+	}
+
+	// Box hull from the mesh's local-space bounds, scaled into world size.
+	// A box is mirror-symmetric, so only extents and the center offset convert.
+	const FBox Bounds = MeshComponent->GetStaticMesh()->GetBoundingBox();
+	const FVector Scale = Driven->GetComponentTransform().GetScale3D().GetAbs();
+	const FVector HalfExtentUE = Bounds.GetExtent() * Scale;
+	const FVector CenterUE = Bounds.GetCenter() * Scale;
+
+	const b3ShapeDef Def = b3DefaultShapeDef();
+	const b3BoxHull Hull = b3MakeBoxHull(
+		float(HalfExtentUE.X * Box3DMath::UEToMeters),
+		float(HalfExtentUE.Y * Box3DMath::UEToMeters),
+		float(HalfExtentUE.Z * Box3DMath::UEToMeters));
+
+	if (CenterUE.IsNearlyZero())
+	{
+		b3CreateHullShape(BodyId, &Def, &Hull.base);
+	}
+	else
+	{
+		const b3Transform Offset = { Box3DMath::ToB3Vector(CenterUE), b3Quat_identity };
+		b3CreateTransformedHullShape(BodyId, &Def, &Hull.base, Offset, b3Vec3{ 1.0f, 1.0f, 1.0f });
+	}
+
+	UE_LOG(LogBox3D, Log, TEXT("%s: auto-derived box shape (half extents %s cm, center %s cm) from mesh bounds of %s"),
+		*GetPathName(), *HalfExtentUE.ToString(), *CenterUE.ToString(), *MeshComponent->GetStaticMesh()->GetName());
+	return true;
 }

@@ -10,6 +10,7 @@ THIRD_PARTY_INCLUDES_END
 
 #include "Box3DWorldSubsystem.generated.h"
 
+class ABox3DBodyActor;
 class UBox3DWorldSubsystem;
 
 /** Broadcast after every fixed simulation step (events already dispatched). */
@@ -56,6 +57,21 @@ public:
 	FBox3DContactEventsDelegate OnContactEvents;
 	FBox3DSensorEventsDelegate OnSensorEvents;
 
+	// --- Simulate-mode interaction (ports of the samples host's mouse scheme) ---
+
+	/** Spawn a bullet-enabled projectile sphere with a visible mesh, fired along Direction. UE units (cm). */
+	ABox3DBodyActor* ShootProjectile(const FVector& Origin, const FVector& Direction, float SpeedCmPerS = 2000.0f, float RadiusCm = 25.0f, float DensityScale = 4.0f);
+
+	/** Grab the dynamic body under the ray with a kinematic mouse body + motor joint. RayDirection length = max distance. */
+	bool TryGrabBody(const FVector& RayOrigin, const FVector& RayDirection);
+
+	/** Move the drag target; same ray convention: target = origin + GrabFraction * direction. */
+	void UpdateGrab(const FVector& RayOrigin, const FVector& RayDirection);
+
+	void ReleaseGrab();
+
+	bool IsGrabbing() const;
+
 private:
 	void StepOnce();
 	void DispatchBodyEvents();
@@ -63,6 +79,13 @@ private:
 
 	b3WorldId WorldId = b3_nullWorldId;
 	b3BodyId SmokeSphereBodyId = b3_nullBodyId;
+
+	// Grab state: kinematic "mouse" body dragged to the target point each fixed
+	// step; a motor joint springs the grabbed body toward it (samples scheme).
+	b3BodyId MouseBodyId = b3_nullBodyId;
+	b3JointId MouseJointId = b3_nullJointId;
+	b3Pos MouseTargetB3 = { 0.0, 0.0, 0.0 };
+	float GrabFraction = 0.0f;
 
 	float FixedTimeStep = 1.0f / 60.0f;
 	int32 SubStepCount = 4;

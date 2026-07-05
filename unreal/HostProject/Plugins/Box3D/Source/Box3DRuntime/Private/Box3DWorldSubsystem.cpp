@@ -1,8 +1,14 @@
 #include "Box3DWorldSubsystem.h"
+#include "Box3DBodyActor.h"
+#include "Box3DBodyComponent.h"
 #include "Box3DBodyTypes.h"
 #include "Box3DDebugDraw.h"
 #include "Box3DMath.h"
 #include "Box3DRuntimeLog.h"
+#include "Box3DSphereShapeComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
 #include "HAL/PlatformMisc.h"
 
 THIRD_PARTY_INCLUDES_START
@@ -64,6 +70,7 @@ void UBox3DWorldSubsystem::Deinitialize()
 {
 	if (b3World_IsValid(WorldId))
 	{
+		ReleaseGrab();
 		b3DestroyWorld(WorldId);
 		UE_LOG(LogBox3D, Log, TEXT("Box3D world destroyed for %s after %lld steps (%lld move events, worlds alive=%d)"),
 			*GetWorld()->GetName(), StepCount, TotalMoveEvents, b3GetWorldCount());
@@ -107,6 +114,13 @@ void UBox3DWorldSubsystem::Tick(float DeltaTime)
 
 void UBox3DWorldSubsystem::StepOnce()
 {
+	// Drive the kinematic mouse body toward the drag target (samples do this
+	// once per fixed step before b3World_Step; see samples/sample.cpp Step()).
+	if (b3Body_IsValid(MouseBodyId))
+	{
+		b3Body_SetTargetTransform(MouseBodyId, { MouseTargetB3, b3Quat_identity }, FixedTimeStep, true);
+	}
+
 	bIsStepping = true;
 	b3World_Step(WorldId, FixedTimeStep, SubStepCount);
 	bIsStepping = false;
@@ -180,6 +194,141 @@ void UBox3DWorldSubsystem::CreateSmokeTestScene()
 	b3CreateSphereShape(SmokeSphereBodyId, &SphereShapeDef, &Sphere);
 
 	UE_LOG(LogBox3D, Log, TEXT("Box3D smoke: scene created (ground + sphere at z=5)"));
+}
+
+ABox3DBodyActor* UBox3DWorldSubsystem::ShootProjectile(const FVector& Origin, const FVector& Direction, float SpeedCmPerS, float RadiusCm, float DensityScale)
+{
+	if (!b3World_IsValid(WorldId))
+	{
+		return nullptr;
+	}
+	checkf(!bIsStepping, TEXT("Cannot shoot Box3D projectiles during a simulation step"));
+
+	const FVector Dir = Direction.GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		UE_LOG(LogBox3D, Warning, TEXT("ShootProjectile: zero direction; no projectile spawned"));
+		return nullptr;
+	}
+
+	// Upstream spawns at origin + 2 m along the launch direction (samples MouseDown).
+	const FTransform SpawnTransform(FQuat::Identity, Origin + Dir * 200.0);
+
+	ABox3DBodyActor* Actor = GetWorld()->SpawnActorDeferred<ABox3DBodyActor>(ABox3DBodyActor::StaticClass(), SpawnTransform);
+	if (!Actor)
+	{
+		return nullptr;
+	}
+
+	UBox3DBodyComponent* Body = Actor->GetBodyComponent();
+	Body->BodyType = EBox3DBodyType::Dynamic;
+	Body->InitialLinearVelocity = Dir * SpeedCmPerS;
+	Body->bIsBullet = true;
+
+	if (UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")))
+	{
+		Actor->GetMeshComponent()->SetStaticMesh(SphereMesh);
+	}
+	Actor->GetMeshComponent()->SetRelativeScale3D(FVector(2.0 * RadiusCm / 100.0));
+
+	UBox3DSphereShapeComponent* Shape = NewObject<UBox3DSphereShapeComponent>(Actor);
+	Shape->Radius = RadiusCm;
+	Shape->Density = 1000.0f * DensityScale;
+	Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+	Shape->RegisterComponent();
+
+	Actor->FinishSpawning(SpawnTransform);
+	return Actor;
+}
+
+bool UBox3DWorldSubsystem::TryGrabBody(const FVector& RayOrigin, const FVector& RayDirection)
+{
+	if (!b3World_IsValid(WorldId))
+	{
+		return false;
+	}
+	checkf(!bIsStepping, TEXT("Cannot grab Box3D bodies during a simulation step"));
+
+	ReleaseGrab();
+
+	const b3RayResult Result = b3World_CastRayClosest(
+		WorldId, Box3DMath::ToB3Pos(RayOrigin), Box3DMath::ToB3Vector(RayDirection), b3DefaultQueryFilter());
+	if (!Result.hit)
+	{
+		return false;
+	}
+
+	const b3BodyId GrabbedBodyId = b3Shape_GetBody(Result.shapeId);
+	if (b3Body_GetType(GrabbedBodyId) != b3_dynamicBody)
+	{
+		return false;
+	}
+
+	// Kinematic "mouse" body at the hit point; the motor joint springs the
+	// grabbed body's local hit point toward it (samples/sample.cpp MouseDown).
+	b3BodyDef MouseDef = b3DefaultBodyDef();
+	MouseDef.type = b3_kinematicBody;
+	MouseDef.position = Result.point;
+	MouseDef.enableSleep = false;
+	MouseBodyId = b3CreateBody(WorldId, &MouseDef);
+
+	b3MotorJointDef JointDef = b3DefaultMotorJointDef();
+	JointDef.base.bodyIdA = MouseBodyId;
+	JointDef.base.bodyIdB = GrabbedBodyId;
+	JointDef.base.localFrameB.p = b3Body_GetLocalPoint(GrabbedBodyId, Result.point);
+	JointDef.linearHertz = 7.5f;
+	JointDef.linearDampingRatio = 1.0f;
+
+	const b3MassData MassData = b3Body_GetMassData(GrabbedBodyId);
+	const float WeightN = MassData.mass * b3Length(b3World_GetGravity(WorldId));
+	JointDef.maxSpringForce = 100.0f * WeightN;
+	if (MassData.mass > 0.0f)
+	{
+		// Acts like angular friction: torque cap from the inertia lever arm.
+		const float Trace = MassData.inertia.cx.x + MassData.inertia.cy.y + MassData.inertia.cz.z;
+		const float Lever = FMath::Sqrt(Trace / (3.0f * MassData.mass));
+		JointDef.maxVelocityTorque = 0.5f * Lever * WeightN;
+	}
+
+	MouseJointId = b3CreateMotorJoint(WorldId, &JointDef);
+	b3Body_SetAwake(GrabbedBodyId, true);
+
+	// Fraction of the given ray defines the drag plane distance for UpdateGrab.
+	GrabFraction = Result.fraction;
+	MouseTargetB3 = Result.point;
+	return true;
+}
+
+void UBox3DWorldSubsystem::UpdateGrab(const FVector& RayOrigin, const FVector& RayDirection)
+{
+	if (!IsGrabbing())
+	{
+		return;
+	}
+	// Fraction is scale-free: compute the target in UE space, then convert once.
+	MouseTargetB3 = Box3DMath::ToB3Pos(RayOrigin + GrabFraction * RayDirection);
+}
+
+void UBox3DWorldSubsystem::ReleaseGrab()
+{
+	checkf(!bIsStepping, TEXT("Cannot release a Box3D grab during a simulation step"));
+
+	if (b3Joint_IsValid(MouseJointId))
+	{
+		b3DestroyJoint(MouseJointId, true);
+	}
+	if (b3Body_IsValid(MouseBodyId))
+	{
+		b3DestroyBody(MouseBodyId);
+	}
+	MouseJointId = b3_nullJointId;
+	MouseBodyId = b3_nullBodyId;
+	GrabFraction = 0.0f;
+}
+
+bool UBox3DWorldSubsystem::IsGrabbing() const
+{
+	return b3Joint_IsValid(MouseJointId);
 }
 
 TStatId UBox3DWorldSubsystem::GetStatId() const

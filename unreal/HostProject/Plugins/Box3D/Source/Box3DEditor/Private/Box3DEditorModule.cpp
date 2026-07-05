@@ -6,12 +6,18 @@
 // recording stops when PIE ends. This is deliberately zero custom Take code
 // (PLAN.md tier 1): instanced-body demos cannot be recorded this way -- the
 // demo must have bUseActorBodies set.
+//
+// The module also registers FBox3DSimInputProcessor for the lifetime of each
+// PIE/simulate session: Shift+LMB shoots a projectile into the Box3D world,
+// Ctrl+LMB grabs and drags a Box3D body (Box3D samples parity).
 
 #include "Box3DBodyActor.h"
 #include "Box3DRuntimeLog.h"
 #include "Box3DSampleActor.h"
+#include "Box3DSimInputProcessor.h"
 #include "Editor.h"
 #include "EngineUtils.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Modules/ModuleManager.h"
 #include "Recorder/TakeRecorderSubsystem.h"
 
@@ -28,11 +34,37 @@ public:
 	{
 		FEditorDelegates::PostPIEStarted.Remove(PostPIEHandle);
 		FEditorDelegates::EndPIE.Remove(EndPIEHandle);
+		UnregisterSimInputProcessor();
 	}
 
 private:
+	void RegisterSimInputProcessor()
+	{
+		if (!SimInputProcessor.IsValid() && FSlateApplication::IsInitialized())
+		{
+			SimInputProcessor = MakeShared<FBox3DSimInputProcessor>();
+			FSlateApplication::Get().RegisterInputPreProcessor(SimInputProcessor);
+		}
+	}
+
+	void UnregisterSimInputProcessor()
+	{
+		if (SimInputProcessor.IsValid())
+		{
+			if (FSlateApplication::IsInitialized())
+			{
+				FSlateApplication::Get().UnregisterInputPreProcessor(SimInputProcessor);
+			}
+			SimInputProcessor.Reset();
+		}
+	}
+
 	void OnPostPIEStarted(bool /*bSimulating*/)
 	{
+		// Viewport interactions (Shift+LMB shoot, Ctrl+LMB grab) are available
+		// for every session, independent of the take-recorder early-outs below.
+		RegisterSimInputProcessor();
+
 		const FWorldContext* PIEContext = GEditor ? GEditor->GetPIEWorldContext() : nullptr;
 		UWorld* World = PIEContext ? PIEContext->World() : nullptr;
 		if (!World)
@@ -77,6 +109,8 @@ private:
 
 	void OnEndPIE(bool /*bSimulating*/)
 	{
+		UnregisterSimInputProcessor();
+
 		if (bStartedRecording)
 		{
 			GEngine->GetEngineSubsystem<UTakeRecorderSubsystem>()->StopRecording();
@@ -87,6 +121,7 @@ private:
 
 	FDelegateHandle PostPIEHandle;
 	FDelegateHandle EndPIEHandle;
+	TSharedPtr<FBox3DSimInputProcessor> SimInputProcessor;
 	bool bStartedRecording = false;
 };
 

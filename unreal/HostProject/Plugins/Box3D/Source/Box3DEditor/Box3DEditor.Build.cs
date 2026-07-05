@@ -24,7 +24,13 @@ public class Box3DEditor : ModuleRules
 			"Box3DDemos",
 			"LevelSequence",
 			"TakesCore",
-			"TakeRecorder"
+			"TakeRecorder",
+			// Simulate-mode viewport input (FBox3DSimInputProcessor):
+			// IInputProcessor/FSlateApplication live in Slate/SlateCore,
+			// EKeys in InputCore.
+			"Slate",
+			"SlateCore",
+			"InputCore"
 		});
 	}
 }
