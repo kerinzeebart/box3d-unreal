@@ -72,6 +72,7 @@ Non-negotiable design rules from PLAN.md:
 - Build the static lib with double precision to match UE 5 Large World Coordinates.
 - Transforms sync from Box3D via move events only — do not iterate all bodies per frame.
 - Take Recorder API names must be verified against the installed UE 5.8 headers before writing `Build.cs` or recorder subclasses.
+- **UX north star (PLAN.md §Phase 5, tracked as a parity bug): authoring must match native UE physics.** Add a Box3D body component to any mesh actor in the editor and it simulates — shapes auto-derived from the mesh, working in Simulate-In-Editor, with a visible indication of when Box3D (not Chaos) is driving an actor. The current explicit body+shape-children hierarchy is scaffolding toward that, not the final authoring flow. Weigh API/design decisions against this goal.
 
 ## Upstream contribution rules
 
