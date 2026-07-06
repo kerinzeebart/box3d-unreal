@@ -33,7 +33,7 @@ static TAutoConsoleVariable<int32> CVarBox3DSubSteps(
 static TAutoConsoleVariable<int32> CVarBox3DWorkers(
 	TEXT("box3d.Workers"),
 	0,
-	TEXT("Box3D worker thread count; 0 = physical cores / 2 (clamped to [1,8]). Read at world creation."));
+	TEXT("Box3D worker thread count; 0 = logical cores incl. hyperthreads / 2 (clamped to [1,8]). Read at world creation."));
 
 static TAutoConsoleVariable<bool> CVarBox3DDebugDraw(
 	TEXT("box3d.DebugDraw"),
