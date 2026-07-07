@@ -85,6 +85,27 @@ namespace Box3DMath
 		return FVector(-B3.x, B3.y, -B3.z);
 	}
 
+	// --- Torque / angular impulse (moment of a length-scaled vector) ---
+	// Torque = r x F and angular impulse = r x p each carry TWO length factors,
+	// so they scale by UEToMeters^2 (not once like a velocity); and being axial
+	// vectors they mirror like angular velocity (-X, Y, -Z). Torque (N*m) and
+	// angular impulse (N*m*s) share this spatial transform -- only the units
+	// differ. Derivation: L_b3 = (s*M*r) x (s*M*F) = -s^2 * M * (r x F), and
+	// -M = (-X, Y, -Z). Using ToB3AngularVelocity here (no s^2) would be wrong
+	// by 1e4 -- a silent scale bug, hence the dedicated functions + eval test.
+	inline constexpr double UEToMetersSq = UEToMeters * UEToMeters; // 1e-4
+	inline constexpr double MetersToUESq = MetersToUE * MetersToUE; // 1e4
+
+	FORCEINLINE b3Vec3 ToB3AngularImpulse(const FVector& UE)
+	{
+		return { float(-UE.X * UEToMetersSq), float(UE.Y * UEToMetersSq), float(-UE.Z * UEToMetersSq) };
+	}
+
+	FORCEINLINE FVector ToUEAngularImpulse(const b3Vec3& B3)
+	{
+		return FVector(-B3.x * MetersToUESq, B3.y * MetersToUESq, -B3.z * MetersToUESq);
+	}
+
 	// --- Transforms ---
 
 	/** World transform: double-precision translation (Large World Coordinates on both sides). */

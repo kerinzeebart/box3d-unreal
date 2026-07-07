@@ -314,6 +314,20 @@ void UBox3DBodyComponent::AddForce(FVector Force, bool bWake)
 	b3Body_ApplyForceToCenter(BodyId, Box3DMath::ToB3Vector(Force), bWake);
 }
 
+void UBox3DBodyComponent::AddTorque(FVector Torque, bool bWake)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_ApplyTorque(BodyId, Box3DMath::ToB3AngularImpulse(Torque), bWake);
+}
+
+void UBox3DBodyComponent::AddAngularImpulse(FVector AngularImpulse, bool bWake)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_ApplyAngularImpulse(BodyId, Box3DMath::ToB3AngularImpulse(AngularImpulse), bWake);
+}
+
 void UBox3DBodyComponent::SetLinearVelocity(FVector Velocity)
 {
 	if (!HasValidBody()) { return; }

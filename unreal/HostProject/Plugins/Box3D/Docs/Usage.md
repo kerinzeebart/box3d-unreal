@@ -236,6 +236,8 @@ call from graphs; no-ops on a body that hasn't been created yet:
 | `AddImpulse(Impulse, bWake)` | Impulse (kg·cm/s) at the center of mass. |
 | `AddImpulseAtLocation(Impulse, Location, bWake)` | Impulse at a world point — off-center imparts spin. |
 | `AddForce(Force, bWake)` | Force (kg·cm/s²) at the center, applied over the next step. |
+| `AddTorque(Torque, bWake)` | Torque (kg·cm²/s², UE axes) about the center, over the next step. |
+| `AddAngularImpulse(AngularImpulse, bWake)` | Angular impulse (kg·cm²/s, UE axes) about the center. |
 | `SetLinearVelocity(V)` / `GetLinearVelocity()` | Linear velocity, cm/s. |
 | `SetAngularVelocity(W)` / `GetAngularVelocity()` | Angular velocity, rad/s, UE axes. |
 | `WakeBody()` / `PutBodyToSleep()` / `IsBodyAwake()` | Sleep control. |
@@ -257,9 +259,6 @@ Plus `AddBox3DInstance` on `UBox3DInstancedBodiesComponent` for the high-count p
 - **Sensor events** — native C++ delegate on the subsystem (`OnSensorEvents`);
   no Blueprint node yet. (Contact events *are* now in Blueprint — see the body
   component's `OnBox3DContactBegin` / `OnBox3DContactEnd` above.)
-- **Torque / angular impulse** — deliberately omitted: they carry a length²
-  scale the shared `Box3DMath.h` doesn't yet provide, so exposing them naïvely
-  would be silently wrong. Use `AddImpulseAtLocation` to impart spin meanwhile.
 - **Joints** — none exposed.
 
 For anything unexposed, drop to C++ and call the Box3D C API via the handles from

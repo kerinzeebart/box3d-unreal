@@ -183,6 +183,69 @@ bool FBox3DRaycastMissTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DAngularImpulseEquivalenceTest, "Box3D.BlueprintApi.AngularImpulseEquivalence", Box3DBpApiTestFlags)
+bool FBox3DAngularImpulseEquivalenceTest::RunTest(const FString& Parameters)
+{
+	// Rigorous check of the torque/angular-impulse conversion (which carries a
+	// length^2 scale that a naive wrapper would get wrong by 1e4). A linear
+	// impulse J applied at offset r imparts angular impulse r x J about the
+	// center. So AddImpulseAtLocation(J, center+r) -- which uses only the
+	// already-verified linear conversions -- must produce the SAME angular
+	// velocity as AddAngularImpulse(r x J). If ToB3AngularImpulse has the wrong
+	// sign or scale, the two diverge.
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpAngImp"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			const FVector J(500.0, 0.0, 0.0);     // linear impulse, kg*cm/s
+			const FVector R(0.0, 30.0, 0.0);      // offset from center, cm
+
+			// Body A: off-center linear impulse (ground truth via verified path).
+			UBox3DBodyComponent* A = MakeBoxBody(World, FVector(0, 0, 100.0), EBox3DBodyType::Dynamic);
+			A->AddImpulseAtLocation(J, FVector(0, 0, 100.0) + R, true);
+			const FVector AngVelA = A->GetAngularVelocity();
+
+			// Body B (identical, placed apart): equivalent angular impulse r x J.
+			UBox3DBodyComponent* B = MakeBoxBody(World, FVector(1000.0, 0, 100.0), EBox3DBodyType::Dynamic);
+			B->AddAngularImpulse(FVector::CrossProduct(R, J), true);
+			const FVector AngVelB = B->GetAngularVelocity();
+
+			bOk &= TestTrue(TEXT("Angular velocity is non-trivial"), AngVelB.Size() > 0.1);
+			bOk &= TestTrue(TEXT("AddAngularImpulse matches off-center impulse (sign+scale)"),
+				AngVelA.Equals(AngVelB, 1e-3));
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DTorqueTest, "Box3D.BlueprintApi.TorqueSpinsBody", Box3DBpApiTestFlags)
+bool FBox3DTorqueTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpTorque"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			UBox3DBodyComponent* Body = MakeBoxBody(World, FVector(0, 0, 100.0), EBox3DBodyType::Dynamic);
+			// Constant +Z torque each step accumulates positive +Z spin.
+			for (int32 i = 0; i < 30; ++i)
+			{
+				Body->AddTorque(FVector(0, 0, 5.0e6), true); // kg*cm^2/s^2
+				Subsystem->Tick(1.0f / 60.0f);
+			}
+			const FVector W = Body->GetAngularVelocity();
+			bOk &= TestTrue(TEXT("Torque produced +Z spin"), W.Z > 0.05);
+			bOk &= TestTrue(TEXT("Spin is about Z"), FMath::Abs(W.Z) > 5.0 * FMath::Max(FMath::Abs(W.X), FMath::Abs(W.Y)));
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DContactEventTest, "Box3D.BlueprintApi.ContactBeginDelegate", Box3DBpApiTestFlags)
 bool FBox3DContactEventTest::RunTest(const FString& Parameters)
 {

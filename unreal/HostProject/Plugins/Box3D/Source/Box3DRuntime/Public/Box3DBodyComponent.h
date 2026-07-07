@@ -101,6 +101,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
 	void AddForce(FVector Force, bool bWake = true);
 
+	/** Apply a torque (kg*cm^2/s^2, UE axes) about the center; acts over the next step. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void AddTorque(FVector Torque, bool bWake = true);
+
+	/** Apply an angular impulse (kg*cm^2/s, UE axes) about the center. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void AddAngularImpulse(FVector AngularImpulse, bool bWake = true);
+
 	/** Set linear velocity (cm/s). */
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
 	void SetLinearVelocity(FVector Velocity);
