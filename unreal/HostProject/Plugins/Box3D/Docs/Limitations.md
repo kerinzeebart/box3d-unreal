@@ -25,12 +25,12 @@ implemented," it means the code isn't there yet, not that it's undocumented.
 
 Runtime physics **is** now exposed to Blueprint (see
 [Usage → Blueprint surface](Usage.md#blueprint--scripting-surface)): impulses,
-force, linear/angular velocity get-set, sleep control, mass, and a
-`LineTraceSingle` ray cast returning `FBox3DHitResult`. Still missing:
+force, linear/angular velocity get-set, sleep control, mass, a `LineTraceSingle`
+ray cast returning `FBox3DHitResult`, and per-body **contact-begin / contact-end**
+delegates. Still missing:
 
-- **Contact / sensor events** in Blueprint — only native C++ delegates
-  (`UBox3DWorldSubsystem::OnContactEvents` / `OnSensorEvents`) exist; a
-  per-component Blueprint delegate is the next planned step.
+- **Sensor events** in Blueprint — only the native C++ `OnSensorEvents` delegate
+  exists (contact events are now exposed).
 - **Torque and angular impulse** — deliberately omitted for now. They carry a
   length² unit scale that the shared `Box3DMath.h` conversion header doesn't yet
   provide, so a naïve wrapper would be silently wrong by ~10⁴×. Off-center

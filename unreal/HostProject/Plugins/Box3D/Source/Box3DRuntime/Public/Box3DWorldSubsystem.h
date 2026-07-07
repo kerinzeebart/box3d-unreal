@@ -11,6 +11,7 @@ THIRD_PARTY_INCLUDES_END
 #include "Box3DWorldSubsystem.generated.h"
 
 class ABox3DBodyActor;
+class UBox3DBodyComponent;
 class UBox3DWorldSubsystem;
 
 /** Result of UBox3DWorldSubsystem::LineTraceSingle. All values in UE units. */
@@ -115,6 +116,10 @@ public:
 private:
 	void StepOnce();
 	void DispatchBodyEvents();
+	void DispatchContactEvents();
+	/** Map a shape to the UBox3DBodyComponent that owns its body, or null (C-API
+	 *  bodies, instanced bodies, or a destroyed shape). */
+	UBox3DBodyComponent* ResolveBodyComponent(b3ShapeId ShapeId) const;
 	void CreateSmokeTestScene();
 
 	b3WorldId WorldId = b3_nullWorldId;

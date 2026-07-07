@@ -129,14 +129,8 @@ void UBox3DWorldSubsystem::StepOnce()
 
 	DispatchBodyEvents();
 
-	if (OnContactEvents.IsBound())
-	{
-		const b3ContactEvents Events = b3World_GetContactEvents(WorldId);
-		if (Events.beginCount > 0 || Events.endCount > 0 || Events.hitCount > 0)
-		{
-			OnContactEvents.Broadcast(*this, Events);
-		}
-	}
+	DispatchContactEvents();
+
 	if (OnSensorEvents.IsBound())
 	{
 		const b3SensorEvents Events = b3World_GetSensorEvents(WorldId);
@@ -181,6 +175,56 @@ void UBox3DWorldSubsystem::DispatchBodyEvents()
 			}
 		}
 	}
+}
+
+void UBox3DWorldSubsystem::DispatchContactEvents()
+{
+	const b3ContactEvents Events = b3World_GetContactEvents(WorldId);
+	if (Events.beginCount == 0 && Events.endCount == 0 && Events.hitCount == 0)
+	{
+		return;
+	}
+
+	if (OnContactEvents.IsBound())
+	{
+		OnContactEvents.Broadcast(*this, Events);
+	}
+
+	// Route begin/end touch events to each involved body component's Blueprint
+	// delegate, passing the OTHER body's actor/component. A handler may destroy
+	// actors, so re-check IsValid before firing the second component; end-touch
+	// shapes may already be destroyed, which ResolveBodyComponent guards.
+	for (int32 i = 0; i < Events.beginCount; ++i)
+	{
+		UBox3DBodyComponent* A = ResolveBodyComponent(Events.beginEvents[i].shapeIdA);
+		UBox3DBodyComponent* B = ResolveBodyComponent(Events.beginEvents[i].shapeIdB);
+		if (IsValid(A)) { A->NotifyBox3DContact(true, IsValid(B) ? B->GetOwner() : nullptr, B); }
+		if (IsValid(B)) { B->NotifyBox3DContact(true, IsValid(A) ? A->GetOwner() : nullptr, A); }
+	}
+	for (int32 i = 0; i < Events.endCount; ++i)
+	{
+		UBox3DBodyComponent* A = ResolveBodyComponent(Events.endEvents[i].shapeIdA);
+		UBox3DBodyComponent* B = ResolveBodyComponent(Events.endEvents[i].shapeIdB);
+		if (IsValid(A)) { A->NotifyBox3DContact(false, IsValid(B) ? B->GetOwner() : nullptr, B); }
+		if (IsValid(B)) { B->NotifyBox3DContact(false, IsValid(A) ? A->GetOwner() : nullptr, A); }
+	}
+}
+
+UBox3DBodyComponent* UBox3DWorldSubsystem::ResolveBodyComponent(b3ShapeId ShapeId) const
+{
+	if (!b3Shape_IsValid(ShapeId))
+	{
+		return nullptr;
+	}
+	const b3BodyId Body = b3Shape_GetBody(ShapeId);
+	if (const FBox3DBodyUserData* UserData = static_cast<const FBox3DBodyUserData*>(b3Body_GetUserData(Body)))
+	{
+		if (UserData->Sink)
+		{
+			return Cast<UBox3DBodyComponent>(UserData->Sink->GetBox3DSinkObject());
+		}
+	}
+	return nullptr;
 }
 
 void UBox3DWorldSubsystem::CreateSmokeTestScene()

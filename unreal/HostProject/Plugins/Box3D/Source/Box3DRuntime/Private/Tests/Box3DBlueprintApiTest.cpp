@@ -9,6 +9,7 @@
 
 #include "Box3DBodyComponent.h"
 #include "Box3DBoxShapeComponent.h"
+#include "Box3DContactTestListener.h"
 #include "Box3DWorldSubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -176,6 +177,62 @@ bool FBox3DRaycastMissTest::RunTest(const FString& Parameters)
 			const bool bHit = Subsystem->LineTraceSingle(FVector(10000.0, 10000.0, 500.0), FVector(10000.0, 10000.0, 300.0), Hit);
 			bOk &= TestFalse(TEXT("Ray into empty space misses"), bHit);
 			bOk &= TestFalse(TEXT("OutHit reports no blocking hit"), Hit.bBlockingHit);
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DContactEventTest, "Box3D.BlueprintApi.ContactBeginDelegate", Box3DBpApiTestFlags)
+bool FBox3DContactEventTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpContact"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			// Static slab with contact events, top surface at Z=0.
+			AActor* GroundActor = World->SpawnActor<AActor>();
+			UBox3DBodyComponent* GroundBody = NewObject<UBox3DBodyComponent>(GroundActor);
+			GroundActor->SetRootComponent(GroundBody);
+			GroundBody->BodyType = EBox3DBodyType::Static;
+			GroundBody->SetWorldLocation(FVector(0, 0, -50.0));
+			GroundBody->RegisterComponent();
+			UBox3DBoxShapeComponent* Slab = NewObject<UBox3DBoxShapeComponent>(GroundActor);
+			Slab->HalfExtent = FVector(5000.0, 5000.0, 50.0);
+			Slab->bContactEvents = true;
+			Slab->AttachToComponent(GroundBody, FAttachmentTransformRules::KeepRelativeTransform);
+			Slab->RegisterComponent();
+
+			// Dynamic box with contact events, dropped onto the slab.
+			AActor* BoxActor = World->SpawnActor<AActor>();
+			UBox3DBodyComponent* BoxBody = NewObject<UBox3DBodyComponent>(BoxActor);
+			BoxActor->SetRootComponent(BoxBody);
+			BoxBody->BodyType = EBox3DBodyType::Dynamic;
+			BoxBody->SetWorldLocation(FVector(0, 0, 200.0));
+			BoxBody->RegisterComponent();
+			UBox3DBoxShapeComponent* BoxShape = NewObject<UBox3DBoxShapeComponent>(BoxActor);
+			BoxShape->HalfExtent = FVector(25.0, 25.0, 25.0);
+			BoxShape->bContactEvents = true;
+			BoxShape->AttachToComponent(BoxBody, FAttachmentTransformRules::KeepRelativeTransform);
+			BoxShape->RegisterComponent();
+
+			UBox3DContactTestListener* Listener = NewObject<UBox3DContactTestListener>();
+			Listener->AddToRoot(); // keep alive across ticks (no GC ref otherwise)
+			BoxBody->OnBox3DContactBegin.AddDynamic(Listener, &UBox3DContactTestListener::OnBegin);
+
+			// Fall from 175 cm of clearance takes ~0.6 s; 180 ticks (3 s) is ample.
+			for (int32 i = 0; i < 180; ++i)
+			{
+				Subsystem->Tick(1.0f / 60.0f);
+			}
+
+			bOk &= TestTrue(TEXT("Contact-begin delegate fired"), Listener->BeginCount >= 1);
+			bOk &= TestTrue(TEXT("Other actor is the ground"),
+				Listener->LastBeginOtherActor.Get() == GroundActor);
+
+			Listener->RemoveFromRoot();
 		}
 	}
 	DestroyGameWorld(World);

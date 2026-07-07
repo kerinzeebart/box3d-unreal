@@ -240,6 +240,7 @@ call from graphs; no-ops on a body that hasn't been created yet:
 | `SetAngularVelocity(W)` / `GetAngularVelocity()` | Angular velocity, rad/s, UE axes. |
 | `WakeBody()` / `PutBodyToSleep()` / `IsBodyAwake()` | Sleep control. |
 | `GetBodyMass()` | Mass in kg (0 for static). |
+| `OnBox3DContactBegin` / `OnBox3DContactEnd` *(events)* | Fire when a shape on this body starts/stops touching another body's shape; give `(OtherActor, OtherComponent)`. **Both** touching shapes must have `bContactEvents` enabled. `Other*` are null when the other body is a demo ground (C-API) or an instanced body. |
 
 On **`UBox3DWorldSubsystem`** (reach it via *Get World Subsystem → Box3D World
 Subsystem*):
@@ -253,8 +254,9 @@ Plus `AddBox3DInstance` on `UBox3DInstancedBodiesComponent` for the high-count p
 
 ### Still C++ only / not yet exposed
 
-- **Contact / sensor events** — native C++ delegates on the subsystem
-  (`OnContactEvents`, `OnSensorEvents`); no Blueprint node yet (planned next).
+- **Sensor events** — native C++ delegate on the subsystem (`OnSensorEvents`);
+  no Blueprint node yet. (Contact events *are* now in Blueprint — see the body
+  component's `OnBox3DContactBegin` / `OnBox3DContactEnd` above.)
 - **Torque / angular impulse** — deliberately omitted: they carry a length²
   scale the shared `Box3DMath.h` doesn't yet provide, so exposing them naïvely
   would be silently wrong. Use `AddImpulseAtLocation` to impart spin meanwhile.

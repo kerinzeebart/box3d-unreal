@@ -369,3 +369,15 @@ float UBox3DBodyComponent::GetBodyMass() const
 }
 
 #undef BOX3D_ASSERT_NOT_STEPPING
+
+void UBox3DBodyComponent::NotifyBox3DContact(bool bBegin, AActor* OtherActor, USceneComponent* OtherComponent)
+{
+	if (bBegin)
+	{
+		OnBox3DContactBegin.Broadcast(OtherActor, OtherComponent);
+	}
+	else
+	{
+		OnBox3DContactEnd.Broadcast(OtherActor, OtherComponent);
+	}
+}

@@ -14,6 +14,14 @@ class UBox3DShapeComponent;
 class UBox3DWorldSubsystem;
 
 /**
+ * Fired when a shape on this body begins / ends touching another body's shape.
+ * BOTH shapes must have bContactEvents enabled. OtherActor / OtherComponent are
+ * null when the other body was created via the C API (e.g. a demo ground slab)
+ * or belongs to an instanced-bodies component.
+ */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FBox3DContactSignature, AActor*, OtherActor, USceneComponent*, OtherComponent);
+
+/**
  * Owns one Box3D rigid body. The driven component's world transform seeds the
  * body; after every fixed step the body's new pose is received via move events
  * and the driven component's transform is interpolated toward it on render
@@ -124,6 +132,19 @@ public:
 	/** Body mass in kg; 0 for static or invalid bodies. */
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
 	float GetBodyMass() const;
+
+	/** A shape on this body started touching another body's shape (both shapes
+	 *  need bContactEvents). */
+	UPROPERTY(BlueprintAssignable, Category = "Box3D|Physics")
+	FBox3DContactSignature OnBox3DContactBegin;
+
+	/** A shape on this body stopped touching another body's shape. */
+	UPROPERTY(BlueprintAssignable, Category = "Box3D|Physics")
+	FBox3DContactSignature OnBox3DContactEnd;
+
+	/** Fire the contact delegates. Called by the subsystem after a step (never
+	 *  mid-step); not for game code. */
+	void NotifyBox3DContact(bool bBegin, AActor* OtherActor, USceneComponent* OtherComponent);
 
 	/** Registered by child shape components (or discovered at body creation). */
 	void AddShape(UBox3DShapeComponent* Shape);
