@@ -5,6 +5,7 @@
 #include "Box3DWorldSubsystem.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
 THIRD_PARTY_INCLUDES_START

@@ -14,6 +14,7 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
 
 static constexpr EAutomationTestFlags Box3DInteractionTestFlags =
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |

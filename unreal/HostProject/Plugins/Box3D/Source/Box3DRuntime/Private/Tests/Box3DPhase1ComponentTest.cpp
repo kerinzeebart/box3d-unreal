@@ -15,6 +15,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
 
 static constexpr EAutomationTestFlags Box3DPhase1TestFlags =
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |

@@ -13,6 +13,7 @@
 #include "Box3DWorldSubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/WorldSettings.h"
 
 static constexpr EAutomationTestFlags Box3DDemoTestFlags =
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
