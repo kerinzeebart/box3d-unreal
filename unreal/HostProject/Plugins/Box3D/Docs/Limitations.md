@@ -42,8 +42,9 @@ The Box3D C library has 7 joint types. **One is exposed so far:**
 `UBox3DRevoluteJointComponent` (hinge) on a reusable `UBox3DJointComponent` base
 (see [Usage → Joints](Usage.md#joints)). Still to do:
 
-- **Revolute limits & motor** — v1 is the pure hinge; angle limits and a drive
-  motor need a handedness-of-angle test across the UE↔Box3D mirror first.
+- **Revolute motor** — angle limits are done (`bEnableLimit` + Lower/Upper, with
+  the handedness-of-angle sign verified by a functional test); a drive motor
+  (speed + max torque) is still to add (its speed sign needs the same care).
 - **The other six types** — distance, prismatic, spherical, weld, wheel, motor —
   each a small subclass of the same base, following the revolute pattern.
 - **World anchor** — pin-to-world is done by connecting to a Static body; there

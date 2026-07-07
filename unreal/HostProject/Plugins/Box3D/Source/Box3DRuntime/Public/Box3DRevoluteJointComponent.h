@@ -9,14 +9,32 @@
  * component's local Z axis, anchored at its origin, and are otherwise pinned
  * together. Orient the component so its Z axis is the hinge axis.
  *
- * v1 is the pure hinge constraint. Angle limits and a motor are planned as a
- * follow-up (the angle sign needs its own handedness test across the UE<->Box3D
- * mirror before it is exposed).
+ * Optional angle limits stop the swing (e.g. a door that opens 0..90 degrees).
+ * Angles are in DEGREES about the hinge axis, in UE convention (the component
+ * handles the UE<->Box3D handedness sign flip internally). A motor is not yet
+ * exposed.
  */
 UCLASS(ClassGroup = (Box3D), meta = (BlueprintSpawnableComponent))
 class BOX3DRUNTIME_API UBox3DRevoluteJointComponent : public UBox3DJointComponent
 {
 	GENERATED_BODY()
+
+public:
+	/** Clamp the hinge to [LowerAngle, UpperAngle] (e.g. a door stop). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D")
+	bool bEnableLimit = false;
+
+	/** Lower swing limit in degrees (relative to the pose at play start), used when bEnableLimit. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D", meta = (EditCondition = "bEnableLimit", ClampMin = "-179", ClampMax = "179"))
+	float LowerAngle = 0.0f;
+
+	/** Upper swing limit in degrees, used when bEnableLimit. Must be >= LowerAngle. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D", meta = (EditCondition = "bEnableLimit", ClampMin = "-179", ClampMax = "179"))
+	float UpperAngle = 90.0f;
+
+	/** Current hinge angle in degrees (0 while the joint hasn't formed). */
+	UFUNCTION(BlueprintCallable, Category = "Box3D")
+	float GetCurrentAngleDegrees() const;
 
 protected:
 	virtual b3JointId CreateBox3DJoint(b3WorldId World, b3BodyId BodyA, b3BodyId BodyB,

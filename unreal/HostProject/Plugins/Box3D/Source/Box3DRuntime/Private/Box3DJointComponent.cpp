@@ -87,9 +87,19 @@ void UBox3DJointComponent::TryCreateJoint()
 
 	// This component's frame expressed in each body's local space (from the body
 	// origin, which is the driven component's world transform).
+	// Box3D bodies are unit-scale (an actor's scale is baked into the shape
+	// geometry, not the body transform), so the joint frame must be measured in
+	// the body's UNSCALED local space. Strip scale from each body frame before
+	// taking the relative transform, or GetRelativeTransform() divides the
+	// anchor offset by the actor's scale and the pivot lands in the wrong place
+	// on any scaled actor (e.g. a door).
 	const FTransform JointWorld = GetComponentTransform();
-	const b3Transform FrameA = Box3DMath::ToB3LocalTransform(JointWorld.GetRelativeTransform(BodyA->GetBodyFrameTransform()));
-	const b3Transform FrameB = Box3DMath::ToB3LocalTransform(JointWorld.GetRelativeTransform(BodyB->GetBodyFrameTransform()));
+	FTransform FrameOfA = BodyA->GetBodyFrameTransform();
+	FTransform FrameOfB = BodyB->GetBodyFrameTransform();
+	FrameOfA.SetScale3D(FVector::OneVector);
+	FrameOfB.SetScale3D(FVector::OneVector);
+	const b3Transform FrameA = Box3DMath::ToB3LocalTransform(JointWorld.GetRelativeTransform(FrameOfA));
+	const b3Transform FrameB = Box3DMath::ToB3LocalTransform(JointWorld.GetRelativeTransform(FrameOfB));
 
 	JointId = CreateBox3DJoint(Subsystem->GetBox3DWorldId(), BodyA->GetBodyId(), BodyB->GetBodyId(), FrameA, FrameB);
 	if (b3Joint_IsValid(JointId))

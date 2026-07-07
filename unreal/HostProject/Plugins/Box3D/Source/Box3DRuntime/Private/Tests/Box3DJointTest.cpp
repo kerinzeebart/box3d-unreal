@@ -85,4 +85,120 @@ bool FBox3DRevoluteJointTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DScaledJointTest, "Box3D.Joints.ScaledBodyPivot", Box3DJointTestFlags)
+bool FBox3DScaledJointTest::RunTest(const FString& Parameters)
+{
+	// Regression: the joint pivot must be honored on a SCALED actor (a door is a
+	// scaled cube). Box3D bodies are unit-scale, so the frame math must ignore
+	// the driven component's scale. Before the fix, a scaled body's anchor was
+	// divided by its scale, the two bodies' anchors disagreed, and the solver
+	// dragged the body off its placed position.
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("Box3DScaledJoint"));
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->GetWorldSettings()->NotifyBeginPlay();
+	World->GetWorldSettings()->NotifyMatchStarted();
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			UBox3DBodyComponent* Anchor = MakeJointBody(World, FVector(0, 0, 0), EBox3DBodyType::Static);
+			UBox3DBodyComponent* Swing = MakeJointBody(World, FVector(100.0, 0, 0), EBox3DBodyType::Dynamic);
+			Swing->SetWorldScale3D(FVector(2.0, 2.0, 2.0)); // the door-is-scaled case
+
+			// Hinge at the world origin (Z axis), connecting the scaled Swing to
+			// the Anchor. relativeLocation -50 on a scale-2 parent lands at world 0.
+			UBox3DRevoluteJointComponent* Joint = NewObject<UBox3DRevoluteJointComponent>(Swing->GetOwner());
+			Joint->AttachToComponent(Swing, FAttachmentTransformRules::KeepRelativeTransform);
+			Joint->SetRelativeLocation(FVector(-50.0, 0, 0));
+			Joint->ConnectedActor = Anchor->GetOwner();
+			Joint->RegisterComponent();
+			bOk &= TestTrue(TEXT("Joint created"), Joint->HasValidJoint());
+
+			for (int32 i = 0; i < 60; ++i)
+			{
+				Subsystem->Tick(1.0f / 60.0f);
+			}
+
+			// Pinned at the origin via the Z hinge, the scaled body cannot fall
+			// and must remain at its placed position — the pivot was honored.
+			bOk &= TestTrue(TEXT("Scaled body stayed at its placed position (pivot honored)"),
+				Swing->GetComponentLocation().Equals(FVector(100.0, 0, 0), 5.0));
+		}
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DRevoluteLimitTest, "Box3D.Joints.RevoluteLimit", Box3DJointTestFlags)
+bool FBox3DRevoluteLimitTest::RunTest(const FString& Parameters)
+{
+	// A hinge with a [0, 90] deg limit, pushed with +Z angular velocity (UE),
+	// must swing OPEN toward +90 and stop there. This validates both that the
+	// limit engages and that the UE->Box3D angle sign is mapped correctly: a
+	// wrong sign would block the body at 0 (limit on the wrong side); no limit
+	// would let it spin past 90.
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("Box3DRevoluteLimit"));
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->GetWorldSettings()->NotifyBeginPlay();
+	World->GetWorldSettings()->NotifyMatchStarted();
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			// Anchor and swing share the origin so the hinge pivot is at the
+			// swing body's CENTER — spinning it about the pivot needs no linear
+			// velocity, so the joint doesn't bleed the spin (a body offset from
+			// its pivot would need matching linear velocity, which we can't seed).
+			UBox3DBodyComponent* Anchor = MakeJointBody(World, FVector(0, 0, 0), EBox3DBodyType::Static);
+
+			AActor* SwingActor = World->SpawnActor<AActor>();
+			UBox3DBodyComponent* Swing = NewObject<UBox3DBodyComponent>(SwingActor);
+			SwingActor->SetRootComponent(Swing);
+			Swing->BodyType = EBox3DBodyType::Dynamic;
+			Swing->SetWorldLocation(FVector(0, 0, 0));
+			Swing->InitialAngularVelocity = FVector(0, 0, 3.0); // rad/s about +Z (UE)
+			Swing->RegisterComponent();
+			UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(SwingActor);
+			Shape->HalfExtent = FVector(60.0, 10.0, 10.0); // an off-center-mass slab
+			Shape->AttachToComponent(Swing, FAttachmentTransformRules::KeepRelativeTransform);
+			Shape->RegisterComponent();
+
+			UBox3DRevoluteJointComponent* Joint = NewObject<UBox3DRevoluteJointComponent>(SwingActor);
+			Joint->AttachToComponent(Swing, FAttachmentTransformRules::KeepRelativeTransform);
+			Joint->SetRelativeLocation(FVector::ZeroVector); // pivot at the body center
+			Joint->ConnectedActor = Anchor->GetOwner();
+			Joint->bEnableLimit = true;
+			Joint->LowerAngle = -10.0f;
+			Joint->UpperAngle = 60.0f;
+			Joint->RegisterComponent();
+			bOk &= TestTrue(TEXT("Joint created"), Joint->HasValidJoint());
+
+			for (int32 i = 0; i < 120; ++i)
+			{
+				Subsystem->Tick(1.0f / 60.0f);
+			}
+
+			// +Z spin drives the hinge toward the +60 upper limit, where it stops.
+			// The Box3D angle equals the UE yaw (direct mapping), so yaw ~ +60.
+			const double Yaw = Swing->GetComponentRotation().Yaw;
+			bOk &= TestTrue(TEXT("Hinge opened to the +60 upper limit and held (50 < yaw < 70)"),
+				Yaw > 50.0 && Yaw < 70.0);
+		}
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

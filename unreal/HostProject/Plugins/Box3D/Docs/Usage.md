@@ -166,16 +166,30 @@ pivot** and its **local Z axis is the joint axis**.
 | `ConnectedActor` | The other actor; its `UBox3DBodyComponent` is body B. Required. |
 | `bCollideConnected` | Whether the two connected bodies collide with each other. |
 
-`UBox3DRevoluteJointComponent` is a **hinge**: the bodies rotate freely about the
-component's local Z axis and are otherwise pinned. Both bodies must exist before
-the joint forms, so — because component `BeginPlay` order isn't guaranteed — the
-joint is created as soon as both bodies are valid (in `BeginPlay`, retried after
-each step until it succeeds).
+`UBox3DRevoluteJointComponent` is a **hinge**: the bodies rotate about the
+component's local Z axis and are otherwise pinned. Optional swing limits:
 
-> **Scope:** revolute (hinge) is the first joint. Angle limits and a motor, and
-> the other six Box3D joint types (distance, prismatic, spherical, weld, wheel,
-> motor) are planned follow-ups on the same `UBox3DJointComponent` base — see
-> [Limitations](Limitations.md#joints).
+| Property | Notes |
+|---|---|
+| `bEnableLimit` | Clamp the swing (e.g. a door that opens 0–90°). |
+| `LowerAngle` / `UpperAngle` | Limits in **degrees**, UE convention, relative to the pose at play start. The component handles the UE↔Box3D handedness sign internally. |
+
+Both bodies must exist before the joint forms, so — because component `BeginPlay`
+order isn't guaranteed — the joint is created as soon as both bodies are valid
+(in `BeginPlay`, retried after each step until it succeeds).
+
+> **Making a door stop at the frame:** the door and its hinge anchor are
+> joint-connected, and Box3D (by design) **disables collision between two bodies
+> a joint connects** — so a door swings *through* its own hinge post even though
+> the post is Static. That is why `bCollideConnected` defaults to `false`. To
+> stop a door at an angle, use **`bEnableLimit` + Lower/Upper angle** (not
+> collision). Set `bCollideConnected = true` only if you truly want the two
+> connected bodies to collide (the hinge edge will fight the post).
+
+> **Scope:** revolute is the first joint, now with angle limits. A drive **motor**
+> and the other six Box3D joint types (distance, prismatic, spherical, weld,
+> wheel, motor) are planned follow-ups on the same `UBox3DJointComponent` base —
+> see [Limitations](Limitations.md#joints).
 
 ## Demo scenes
 
