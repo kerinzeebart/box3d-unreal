@@ -96,7 +96,12 @@ void ABox3DSampleActor::BeginPlay()
 
 	BuildScene();
 
-	UE_LOG(LogBox3D, Log, TEXT("%s: built demo scene with %d bodies"), *GetName(), Bodies->GetBox3DBodyCount());
+	// Report the count from whichever path built the bodies: actor mode fills
+	// BodyActors, instanced mode fills the ISM component. Logging only the ISM
+	// count printed a misleading "0 bodies" for actor-mode demos.
+	const int32 BuiltBodyCount = bUseActorBodies ? BodyActors.Num() : Bodies->GetBox3DBodyCount();
+	UE_LOG(LogBox3D, Log, TEXT("%s: built demo scene with %d bodies (%s mode)"), *GetName(), BuiltBodyCount,
+		bUseActorBodies ? TEXT("actor") : TEXT("instanced"));
 }
 
 void ABox3DSampleActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
