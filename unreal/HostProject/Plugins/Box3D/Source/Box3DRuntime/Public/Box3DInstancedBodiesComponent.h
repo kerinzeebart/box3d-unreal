@@ -57,6 +57,7 @@ public:
 
 	// IBox3DBodyEventSink
 	virtual void OnBox3DBodyMoved(int32 InstanceIndex, const b3WorldTransform& NewTransform, bool bFellAsleep) override;
+	virtual UObject* GetBox3DSinkObject() override { return this; }
 
 protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

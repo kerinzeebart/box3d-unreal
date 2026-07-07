@@ -222,18 +222,44 @@ boundary, route it through `Box3DMath.h`.
 
 ## Blueprint / scripting surface
 
-The Blueprint surface is currently **thin** (see
-[Limitations](Limitations.md#blueprint-api-is-minimal)):
+Body / shape / instanced components are `BlueprintSpawnableComponent`; their
+authoring properties are `EditAnywhere, BlueprintReadOnly` (settable in the
+Details panel, read-only from graphs).
 
-- Body / shape / instanced components are `BlueprintSpawnableComponent`; their
-  authoring properties are `EditAnywhere, BlueprintReadOnly` (settable in the
-  Details panel, read-only from graphs).
-- The only `BlueprintCallable` runtime function is
-  `UBox3DInstancedBodiesComponent::AddBox3DInstance`.
-- Contact/sensor events, per-step callbacks, and interaction (shoot/grab) are
-  exposed as **native C++ delegates / methods only**, not Blueprint nodes.
+### Runtime physics (`BlueprintCallable`)
 
-For richer runtime control (impulses, velocity setters, raycasts, contact events
-in Blueprint, joints) you currently drop to C++ and call the Box3D C API via the
-handle from `GetBox3DWorldId()` / `GetBodyId()` — verifying signatures against the
-headers in `Source/Box3DLibrary/include/box3d/`.
+On **`UBox3DBodyComponent`** — all values in UE units (cm, cm/s, kg), safe to
+call from graphs; no-ops on a body that hasn't been created yet:
+
+| Function | Effect |
+|---|---|
+| `AddImpulse(Impulse, bWake)` | Impulse (kg·cm/s) at the center of mass. |
+| `AddImpulseAtLocation(Impulse, Location, bWake)` | Impulse at a world point — off-center imparts spin. |
+| `AddForce(Force, bWake)` | Force (kg·cm/s²) at the center, applied over the next step. |
+| `SetLinearVelocity(V)` / `GetLinearVelocity()` | Linear velocity, cm/s. |
+| `SetAngularVelocity(W)` / `GetAngularVelocity()` | Angular velocity, rad/s, UE axes. |
+| `WakeBody()` / `PutBodyToSleep()` / `IsBodyAwake()` | Sleep control. |
+| `GetBodyMass()` | Mass in kg (0 for static). |
+
+On **`UBox3DWorldSubsystem`** (reach it via *Get World Subsystem → Box3D World
+Subsystem*):
+
+| Function | Effect |
+|---|---|
+| `LineTraceSingle(Start, End, OutHit)` | Closest-hit ray cast; returns a `FBox3DHitResult` (`bBlockingHit`, `ImpactPoint`, `ImpactNormal`, `Distance`, `HitActor`, `HitComponent`). |
+| `ShootProjectile` / `TryGrabBody` / `UpdateGrab` / `ReleaseGrab` | Interaction (also bound to Shift/Ctrl+LMB). |
+
+Plus `AddBox3DInstance` on `UBox3DInstancedBodiesComponent` for the high-count path.
+
+### Still C++ only / not yet exposed
+
+- **Contact / sensor events** — native C++ delegates on the subsystem
+  (`OnContactEvents`, `OnSensorEvents`); no Blueprint node yet (planned next).
+- **Torque / angular impulse** — deliberately omitted: they carry a length²
+  scale the shared `Box3DMath.h` doesn't yet provide, so exposing them naïvely
+  would be silently wrong. Use `AddImpulseAtLocation` to impart spin meanwhile.
+- **Joints** — none exposed.
+
+For anything unexposed, drop to C++ and call the Box3D C API via the handles from
+`GetBox3DWorldId()` / `GetBodyId()`, verifying signatures against the headers in
+`Source/Box3DLibrary/include/box3d/`.

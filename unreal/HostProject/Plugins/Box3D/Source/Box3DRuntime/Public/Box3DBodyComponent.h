@@ -76,12 +76,62 @@ public:
 	b3BodyId GetBodyId() const { return BodyId; }
 	bool HasValidBody() const;
 
+	// --- Runtime physics control (Blueprint) ---
+	// All values are UE units (cm, cm/s, kg). Safe to call from game code and
+	// Blueprint; must not be called during a simulation step (asserted). No-ops
+	// on an invalid body. All conversion goes through Box3DMath.h.
+
+	/** Apply an impulse (kg*cm/s) at the center of mass. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void AddImpulse(FVector Impulse, bool bWake = true);
+
+	/** Apply an impulse (kg*cm/s) at a world-space point; off-center imparts spin. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void AddImpulseAtLocation(FVector Impulse, FVector Location, bool bWake = true);
+
+	/** Apply a force (kg*cm/s^2) at the center of mass; acts over the next step. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void AddForce(FVector Force, bool bWake = true);
+
+	/** Set linear velocity (cm/s). */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void SetLinearVelocity(FVector Velocity);
+
+	/** Current linear velocity (cm/s); zero on an invalid body. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	FVector GetLinearVelocity() const;
+
+	/** Set angular velocity (rad/s, UE axes). */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void SetAngularVelocity(FVector AngularVelocity);
+
+	/** Current angular velocity (rad/s, UE axes); zero on an invalid body. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	FVector GetAngularVelocity() const;
+
+	/** Wake the body. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void WakeBody();
+
+	/** Put the body to sleep. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void PutBodyToSleep();
+
+	/** Whether the body is currently awake; false on an invalid body. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	bool IsBodyAwake() const;
+
+	/** Body mass in kg; 0 for static or invalid bodies. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	float GetBodyMass() const;
+
 	/** Registered by child shape components (or discovered at body creation). */
 	void AddShape(UBox3DShapeComponent* Shape);
 	void RemoveShape(UBox3DShapeComponent* Shape);
 
 	// IBox3DBodyEventSink
 	virtual void OnBox3DBodyMoved(int32 InstanceIndex, const b3WorldTransform& NewTransform, bool bFellAsleep) override;
+	virtual UObject* GetBox3DSinkObject() override { return this; }
 
 	/**
 	 * The scene component this body reads its pose from and writes simulation

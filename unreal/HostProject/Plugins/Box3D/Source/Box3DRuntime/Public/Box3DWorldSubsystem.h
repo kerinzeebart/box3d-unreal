@@ -13,6 +13,38 @@ THIRD_PARTY_INCLUDES_END
 class ABox3DBodyActor;
 class UBox3DWorldSubsystem;
 
+/** Result of UBox3DWorldSubsystem::LineTraceSingle. All values in UE units. */
+USTRUCT(BlueprintType)
+struct FBox3DHitResult
+{
+	GENERATED_BODY()
+
+	/** True if the ray hit a shape; the other fields are only valid then. */
+	UPROPERTY(BlueprintReadOnly, Category = "Box3D")
+	bool bBlockingHit = false;
+
+	/** World-space hit point (cm). */
+	UPROPERTY(BlueprintReadOnly, Category = "Box3D")
+	FVector ImpactPoint = FVector::ZeroVector;
+
+	/** World-space surface normal at the hit. */
+	UPROPERTY(BlueprintReadOnly, Category = "Box3D")
+	FVector ImpactNormal = FVector::ZeroVector;
+
+	/** Distance from ray start to the hit point (cm). */
+	UPROPERTY(BlueprintReadOnly, Category = "Box3D")
+	float Distance = 0.0f;
+
+	/** Actor owning the hit body, if the body was created by a plugin component
+	 *  (null for bodies created directly via the C API, e.g. demo grounds). */
+	UPROPERTY(BlueprintReadOnly, Category = "Box3D")
+	TObjectPtr<AActor> HitActor = nullptr;
+
+	/** Component owning the hit body, if any. */
+	UPROPERTY(BlueprintReadOnly, Category = "Box3D")
+	TObjectPtr<USceneComponent> HitComponent = nullptr;
+};
+
 /** Broadcast after every fixed simulation step (events already dispatched). */
 DECLARE_MULTICAST_DELEGATE_TwoParams(FBox3DPostStepDelegate, UBox3DWorldSubsystem&, int64 /*StepIndex*/);
 /** Broadcast once per engine frame after stepping; Alpha in [0,1) interpolates prev->curr fixed-step poses. */
@@ -71,6 +103,14 @@ public:
 	void ReleaseGrab();
 
 	bool IsGrabbing() const;
+
+	/**
+	 * Cast a ray from Start to End (UE world space, cm) and return the closest
+	 * hit. Returns false with an empty OutHit on a miss. Must not be called
+	 * during a simulation step (asserted).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	bool LineTraceSingle(FVector Start, FVector End, FBox3DHitResult& OutHit) const;
 
 private:
 	void StepOnce();

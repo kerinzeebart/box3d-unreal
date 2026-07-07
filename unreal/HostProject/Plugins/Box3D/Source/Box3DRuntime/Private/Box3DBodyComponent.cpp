@@ -284,3 +284,88 @@ bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
 		*GetPathName(), *HalfExtentUE.ToString(), *CenterUE.ToString(), *MeshComponent->GetStaticMesh()->GetName());
 	return true;
 }
+
+// --- Runtime physics control (Blueprint) ---
+// Guard: these mutate/read the Box3D world, so they must not run mid-step.
+// The subsystem steps synchronously inside its Tick, so game-thread/Blueprint
+// calls are always outside a step; the assert catches a future re-entrant call.
+
+#define BOX3D_ASSERT_NOT_STEPPING() \
+	checkf(!Subsystem || !Subsystem->IsStepping(), TEXT("Box3D body API called during a simulation step"))
+
+void UBox3DBodyComponent::AddImpulse(FVector Impulse, bool bWake)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_ApplyLinearImpulseToCenter(BodyId, Box3DMath::ToB3Vector(Impulse), bWake);
+}
+
+void UBox3DBodyComponent::AddImpulseAtLocation(FVector Impulse, FVector Location, bool bWake)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_ApplyLinearImpulse(BodyId, Box3DMath::ToB3Vector(Impulse), Box3DMath::ToB3Pos(Location), bWake);
+}
+
+void UBox3DBodyComponent::AddForce(FVector Force, bool bWake)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_ApplyForceToCenter(BodyId, Box3DMath::ToB3Vector(Force), bWake);
+}
+
+void UBox3DBodyComponent::SetLinearVelocity(FVector Velocity)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_SetLinearVelocity(BodyId, Box3DMath::ToB3Vector(Velocity));
+}
+
+FVector UBox3DBodyComponent::GetLinearVelocity() const
+{
+	if (!HasValidBody()) { return FVector::ZeroVector; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	return Box3DMath::ToUEVector(b3Body_GetLinearVelocity(BodyId));
+}
+
+void UBox3DBodyComponent::SetAngularVelocity(FVector AngularVelocity)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_SetAngularVelocity(BodyId, Box3DMath::ToB3AngularVelocity(AngularVelocity));
+}
+
+FVector UBox3DBodyComponent::GetAngularVelocity() const
+{
+	if (!HasValidBody()) { return FVector::ZeroVector; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	return Box3DMath::ToUEAngularVelocity(b3Body_GetAngularVelocity(BodyId));
+}
+
+void UBox3DBodyComponent::WakeBody()
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_SetAwake(BodyId, true);
+}
+
+void UBox3DBodyComponent::PutBodyToSleep()
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_SetAwake(BodyId, false);
+}
+
+bool UBox3DBodyComponent::IsBodyAwake() const
+{
+	if (!HasValidBody()) { return false; }
+	return b3Body_IsAwake(BodyId);
+}
+
+float UBox3DBodyComponent::GetBodyMass() const
+{
+	if (!HasValidBody()) { return 0.0f; }
+	return b3Body_GetMass(BodyId);
+}
+
+#undef BOX3D_ASSERT_NOT_STEPPING

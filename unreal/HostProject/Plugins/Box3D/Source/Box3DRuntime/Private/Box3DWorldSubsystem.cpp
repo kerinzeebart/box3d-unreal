@@ -345,3 +345,42 @@ TStatId UBox3DWorldSubsystem::GetStatId() const
 {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UBox3DWorldSubsystem, STATGROUP_Tickables);
 }
+
+bool UBox3DWorldSubsystem::LineTraceSingle(FVector Start, FVector End, FBox3DHitResult& OutHit) const
+{
+	OutHit = FBox3DHitResult();
+	if (!b3World_IsValid(WorldId))
+	{
+		return false;
+	}
+	checkf(!bIsStepping, TEXT("LineTraceSingle called during a simulation step"));
+
+	const b3RayResult Result = b3World_CastRayClosest(
+		WorldId, Box3DMath::ToB3Pos(Start), Box3DMath::ToB3Vector(End - Start), b3DefaultQueryFilter());
+	if (!Result.hit)
+	{
+		return false;
+	}
+
+	OutHit.bBlockingHit = true;
+	OutHit.ImpactPoint = Box3DMath::ToUEPos(Result.point);
+	OutHit.ImpactNormal = Box3DMath::ToUEDirection(Result.normal);
+	OutHit.Distance = Result.fraction * static_cast<float>((End - Start).Size());
+
+	// Resolve the owning component/actor when the body was created by a plugin
+	// component (its user data carries the sink). Bodies made directly via the
+	// C API (e.g. demo ground slabs) have no user data — leave actor/component null.
+	const b3BodyId HitBody = b3Shape_GetBody(Result.shapeId);
+	if (const FBox3DBodyUserData* UserData = static_cast<const FBox3DBodyUserData*>(b3Body_GetUserData(HitBody)))
+	{
+		if (UserData->Sink)
+		{
+			if (USceneComponent* Comp = Cast<USceneComponent>(UserData->Sink->GetBox3DSinkObject()))
+			{
+				OutHit.HitComponent = Comp;
+				OutHit.HitActor = Comp->GetOwner();
+			}
+		}
+	}
+	return true;
+}

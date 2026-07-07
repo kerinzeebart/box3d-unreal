@@ -18,6 +18,13 @@ class IBox3DBodyEventSink
 public:
 	virtual ~IBox3DBodyEventSink() = default;
 	virtual void OnBox3DBodyMoved(int32 InstanceIndex, const b3WorldTransform& NewTransform, bool bFellAsleep) = 0;
+
+	/**
+	 * The UObject backing this sink (the owning component). Lets a b3 body's
+	 * user data be resolved to a UObject/actor without a cross-cast from this
+	 * plain C++ interface — used by ray casts and contact-event routing.
+	 */
+	virtual UObject* GetBox3DSinkObject() = 0;
 };
 
 /**

@@ -21,17 +21,24 @@ implemented," it means the code isn't there yet, not that it's undocumented.
   fails at link with undefined `b3*` symbols. There is no `SupportedTargetPlatforms`
   allowlist in the `.uplugin` yet.
 
-## Blueprint API is minimal
+## Blueprint API — partial
 
-- Exactly **one** `BlueprintCallable` runtime function exists
-  (`UBox3DInstancedBodiesComponent::AddBox3DInstance`).
-- Component properties are `BlueprintReadOnly` — editable in the Details panel,
-  not writable from a graph at runtime.
-- **No Blueprint nodes for:** applying impulses/forces, setting/getting
-  velocities, raycasts/overlap queries, or reading contact/sensor events (those
-  are native C++ delegates only), and no interaction (shoot/grab) nodes.
-- Consequence: meaningful runtime gameplay logic currently requires C++ that calls
-  the Box3D C API through the exposed handles.
+Runtime physics **is** now exposed to Blueprint (see
+[Usage → Blueprint surface](Usage.md#blueprint--scripting-surface)): impulses,
+force, linear/angular velocity get-set, sleep control, mass, and a
+`LineTraceSingle` ray cast returning `FBox3DHitResult`. Still missing:
+
+- **Contact / sensor events** in Blueprint — only native C++ delegates
+  (`UBox3DWorldSubsystem::OnContactEvents` / `OnSensorEvents`) exist; a
+  per-component Blueprint delegate is the next planned step.
+- **Torque and angular impulse** — deliberately omitted for now. They carry a
+  length² unit scale that the shared `Box3DMath.h` conversion header doesn't yet
+  provide, so a naïve wrapper would be silently wrong by ~10⁴×. Off-center
+  `AddImpulseAtLocation` imparts spin correctly in the meantime; adding these
+  properly needs a new scaled-pseudovector conversion plus a functional test.
+- Component authoring properties are still `BlueprintReadOnly` (set in the
+  Details panel, not writable from graphs at runtime).
+- No overlap/sweep queries (only single-line ray casts); no joint nodes.
 
 ## No joints exposed
 
@@ -91,18 +98,20 @@ authorable yet.
   irrelevant for these symmetric scenes but worth knowing if you compare
   side-by-side with the Box3D samples app.
 
-## Open issue to investigate
+## Resolved notes
 
-- **Body-count reporting anomaly.** In one Simulate session a `Box3DBoxStackDemo`
-  set to `BoxCount = 20` showed **56** `Box3DBodyActor` instances in the PIE
-  world, one of them far outside the stack. `BuildScene()` only loops `BoxCount`,
-  so this is unexplained by the demo source and may be stale/duplicate actors from
-  a long-running editor session rather than a plugin bug — **not yet root-caused.**
-  If you see body counts that don't match a demo's parameter, suspect leftover
-  actors in the saved map first.
-- *(Fixed)* The demo build previously logged a misleading `"built demo scene with
-  0 bodies"` in actor-body mode because it printed the instanced-mesh count
-  regardless of mode; it now reports the correct count and the active mode.
+- **Body-count "anomaly" — resolved, not a bug.** A long interactive Simulate
+  session once showed 56 `Box3DBodyActor` instances for a `BoxCount = 20` stack.
+  Root cause: `ShootProjectile` (Shift+LMB) spawns one `Box3DBodyActor` per shot,
+  so an interactive session accumulates projectile actors on top of the demo's
+  bodies; one stray actor far from the stack was a fired projectile at rest. The
+  saved map is clean (one demo actor, zero persisted body actors) and
+  `BuildScene()` spawns exactly `BoxCount`. **Takeaway:** the live actor count in
+  an interactive session = demo bodies + projectiles you fired; it is not a
+  leak.
+- **Misleading "0 bodies" log — fixed.** The demo build previously printed the
+  instanced-mesh count regardless of mode, showing `"built demo scene with 0
+  bodies"` in actor mode; it now reports the correct count and the active mode.
 
 ## Not started (from the implementation plan)
 

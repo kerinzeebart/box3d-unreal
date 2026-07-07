@@ -1,0 +1,185 @@
+// Blueprint runtime-physics API: impulses, velocity get/set, and world ray
+// casts on UBox3DBodyComponent / UBox3DWorldSubsystem. Exercises the UE<->Box3D
+// conversions on the way in and out (a wrong scale/sign here fails the asserts,
+// complementing the pure Box3D.Math/Functional handedness tests).
+
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Box3DBodyComponent.h"
+#include "Box3DBoxShapeComponent.h"
+#include "Box3DWorldSubsystem.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
+
+static constexpr EAutomationTestFlags Box3DBpApiTestFlags =
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
+	EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter;
+
+namespace
+{
+	// A ticked transient game world (subsystem present, play begun so bodies are
+	// created at RegisterComponent). Mirrors Box3DComponentTest's setup.
+	UWorld* MakeGameWorld(const TCHAR* Name)
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, Name);
+		FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+		WorldContext.SetCurrentWorld(World);
+		World->InitializeActorsForPlay(FURL());
+		World->GetWorldSettings()->NotifyBeginPlay();
+		World->GetWorldSettings()->NotifyMatchStarted();
+		return World;
+	}
+
+	void DestroyGameWorld(UWorld* World)
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	}
+
+	// Dynamic box body (0.5 m cube -> 125 kg at water density) at Location.
+	UBox3DBodyComponent* MakeBoxBody(UWorld* World, const FVector& Location, EBox3DBodyType Type)
+	{
+		AActor* Actor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(Actor);
+		Actor->SetRootComponent(Body);
+		Body->BodyType = Type;
+		Body->SetWorldLocation(Location);
+		Body->RegisterComponent();
+		UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Actor);
+		Shape->HalfExtent = FVector(25.0, 25.0, 25.0);
+		Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+		Shape->RegisterComponent();
+		return Body;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DImpulseTest, "Box3D.BlueprintApi.AddImpulseSetsVelocity", Box3DBpApiTestFlags)
+bool FBox3DImpulseTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpImpulse"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			UBox3DBodyComponent* Body = MakeBoxBody(World, FVector(0, 0, 100.0), EBox3DBodyType::Dynamic);
+			bOk &= TestTrue(TEXT("Body valid"), Body->HasValidBody());
+
+			const float Mass = Body->GetBodyMass();
+			bOk &= TestTrue(TEXT("Mass ~125 kg for 0.5 m cube"), FMath::IsNearlyEqual(Mass, 125.0f, 1.0f));
+
+			// Impulse straight up: instantaneous dv = impulse / mass (cm/s), no tick.
+			const float ImpulseZ = 100.0f * Mass; // aim for dv = 100 cm/s
+			Body->AddImpulse(FVector(0, 0, ImpulseZ), true);
+			const FVector V = Body->GetLinearVelocity();
+			bOk &= TestTrue(TEXT("Impulse produced ~100 cm/s up"), FMath::IsNearlyEqual(V.Z, 100.0f, 1.0f));
+			bOk &= TestTrue(TEXT("No lateral velocity"), FMath::IsNearlyZero(V.X, 1.0) && FMath::IsNearlyZero(V.Y, 1.0));
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DVelocityRoundTripTest, "Box3D.BlueprintApi.LinearVelocityRoundTrip", Box3DBpApiTestFlags)
+bool FBox3DVelocityRoundTripTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpVel"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			UBox3DBodyComponent* Body = MakeBoxBody(World, FVector(0, 0, 100.0), EBox3DBodyType::Dynamic);
+			// Asymmetric vector so a dropped/mirrored axis would be caught.
+			const FVector Set(150.0, -220.0, 330.0);
+			Body->SetLinearVelocity(Set);
+			const FVector Got = Body->GetLinearVelocity();
+			bOk &= TestTrue(TEXT("Linear velocity round-trips"), Got.Equals(Set, 0.5));
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DAngularVelocityTest, "Box3D.BlueprintApi.AngularVelocityRoundTrip", Box3DBpApiTestFlags)
+bool FBox3DAngularVelocityTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpAng"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			UBox3DBodyComponent* Body = MakeBoxBody(World, FVector(0, 0, 100.0), EBox3DBodyType::Dynamic);
+			const FVector Set(0.5, -1.5, 2.5); // rad/s, asymmetric
+			Body->SetAngularVelocity(Set);
+			const FVector Got = Body->GetAngularVelocity();
+			bOk &= TestTrue(TEXT("Angular velocity round-trips (rad/s)"), Got.Equals(Set, 0.01));
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DRaycastHitTest, "Box3D.BlueprintApi.RaycastHitsBody", Box3DBpApiTestFlags)
+bool FBox3DRaycastHitTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpRayHit"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			// Static slab: half-extent (5000,5000,50) at Z=-50 -> top surface at Z=0.
+			AActor* GroundActor = World->SpawnActor<AActor>();
+			UBox3DBodyComponent* GroundBody = NewObject<UBox3DBodyComponent>(GroundActor);
+			GroundActor->SetRootComponent(GroundBody);
+			GroundBody->BodyType = EBox3DBodyType::Static;
+			GroundBody->SetWorldLocation(FVector(0, 0, -50.0));
+			GroundBody->RegisterComponent();
+			UBox3DBoxShapeComponent* Slab = NewObject<UBox3DBoxShapeComponent>(GroundActor);
+			Slab->HalfExtent = FVector(5000.0, 5000.0, 50.0);
+			Slab->AttachToComponent(GroundBody, FAttachmentTransformRules::KeepRelativeTransform);
+			Slab->RegisterComponent();
+
+			FBox3DHitResult Hit;
+			const bool bHit = Subsystem->LineTraceSingle(FVector(0, 0, 200.0), FVector(0, 0, -100.0), Hit);
+			bOk &= TestTrue(TEXT("Ray hit the slab"), bHit && Hit.bBlockingHit);
+			bOk &= TestEqual(TEXT("Impact at slab top Z=0"), Hit.ImpactPoint.Z, 0.0, 1.0);
+			bOk &= TestTrue(TEXT("Normal points up"), Hit.ImpactNormal.Z > 0.9);
+			bOk &= TestEqual(TEXT("Distance from Z=200 to Z=0"), Hit.Distance, 200.0f, 1.0f);
+			bOk &= TestTrue(TEXT("Hit actor resolved"), Hit.HitActor.Get() == GroundActor);
+			bOk &= TestTrue(TEXT("Hit component resolved"),
+				Cast<UBox3DBodyComponent>(Hit.HitComponent.Get()) == GroundBody);
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DRaycastMissTest, "Box3D.BlueprintApi.RaycastMissReturnsNoHit", Box3DBpApiTestFlags)
+bool FBox3DRaycastMissTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpRayMiss"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			// One small body at origin; cast a ray far away from it.
+			MakeBoxBody(World, FVector(0, 0, 0.0), EBox3DBodyType::Static);
+			FBox3DHitResult Hit;
+			const bool bHit = Subsystem->LineTraceSingle(FVector(10000.0, 10000.0, 500.0), FVector(10000.0, 10000.0, 300.0), Hit);
+			bOk &= TestFalse(TEXT("Ray into empty space misses"), bHit);
+			bOk &= TestFalse(TEXT("OutHit reports no blocking hit"), Hit.bBlockingHit);
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS
