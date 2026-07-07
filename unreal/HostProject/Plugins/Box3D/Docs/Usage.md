@@ -153,6 +153,30 @@ Convenience actor = a `Box3DBodyComponent` root + a visual-only static mesh. Add
 shape children for collision. The mesh is visual only (never collides, not
 auto-sized to the shapes).
 
+### Joints — `UBox3DRevoluteJointComponent`
+
+A joint connects the Box3D body on its **owner** (body A) to the body on its
+**`ConnectedActor`** (body B). Add the joint component to the actor you want
+constrained, point `ConnectedActor` at the other actor (use a **Static** body to
+pin to the world), and position/orient the joint component: its **origin is the
+pivot** and its **local Z axis is the joint axis**.
+
+| Property | Notes |
+|---|---|
+| `ConnectedActor` | The other actor; its `UBox3DBodyComponent` is body B. Required. |
+| `bCollideConnected` | Whether the two connected bodies collide with each other. |
+
+`UBox3DRevoluteJointComponent` is a **hinge**: the bodies rotate freely about the
+component's local Z axis and are otherwise pinned. Both bodies must exist before
+the joint forms, so — because component `BeginPlay` order isn't guaranteed — the
+joint is created as soon as both bodies are valid (in `BeginPlay`, retried after
+each step until it succeeds).
+
+> **Scope:** revolute (hinge) is the first joint. Angle limits and a motor, and
+> the other six Box3D joint types (distance, prismatic, spherical, weld, wheel,
+> motor) are planned follow-ups on the same `UBox3DJointComponent` base — see
+> [Limitations](Limitations.md#joints).
+
 ## Demo scenes
 
 Four demos live in the `Box3DDemos` module (`ABox3DSampleActor` subclasses). Each

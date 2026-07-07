@@ -33,14 +33,21 @@ per-body **contact-begin / contact-end** delegates. Still missing:
   exists (contact events are now exposed).
 - Component authoring properties are still `BlueprintReadOnly` (set in the
   Details panel, not writable from graphs at runtime).
-- No overlap/sweep queries (only single-line ray casts); no joint nodes.
+- No overlap/sweep queries (only single-line ray casts). Joints are components,
+  not graph nodes (see [Joints](#joints) — revolute only so far).
 
-## No joints exposed
+## Joints
 
-The Box3D C library has 7 joint types. **None are exposed** as components or
-Blueprint types. The only joint the plugin creates internally is the motor joint
-used by the Ctrl+LMB grab interaction. Ragdolls, hinges, springs, etc. are not
-authorable yet.
+The Box3D C library has 7 joint types. **One is exposed so far:**
+`UBox3DRevoluteJointComponent` (hinge) on a reusable `UBox3DJointComponent` base
+(see [Usage → Joints](Usage.md#joints)). Still to do:
+
+- **Revolute limits & motor** — v1 is the pure hinge; angle limits and a drive
+  motor need a handedness-of-angle test across the UE↔Box3D mirror first.
+- **The other six types** — distance, prismatic, spherical, weld, wheel, motor —
+  each a small subclass of the same base, following the revolute pattern.
+- **World anchor** — pin-to-world is done by connecting to a Static body; there
+  is no implicit world-anchor shortcut yet.
 
 ## Authoring / shapes
 
