@@ -1,0 +1,61 @@
+name: UE Windows Plugin Build
+
+# Builds the Box3D UE 5.8 plugin for Win64 with the real Unreal Build Tools
+# (RunUAT BuildPlugin). This REQUIRES Unreal Engine 5.8 on the runner, so it
+# targets a SELF-HOSTED Windows runner — GitHub-hosted runners have no engine.
+#
+# Manual-only by default so it never queues before your runner is online.
+# To also build on every push, uncomment the `push:` block below.
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [ feature/ue-plugin ]
+
+env:
+  # Fallback engine path. Override per-repo without editing this file:
+  #   Settings > Secrets and variables > Actions > Variables > new var UE_ROOT
+  UE_ROOT_DEFAULT: 'C:\Program Files\Epic Games\UE_5.8'
+
+jobs:
+  build-plugin:
+    # Register your Windows box: repo Settings > Actions > Runners > New
+    # self-hosted runner (Windows x64), and give it these labels.
+    runs-on: [self-hosted, windows, box3d]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve UE root
+        id: ue
+        shell: pwsh
+        run: |
+          $ue = if ($env:UE_ROOT_VAR) { $env:UE_ROOT_VAR } else { $env:UE_ROOT_DEFAULT }
+          if (-not (Test-Path $ue)) { throw "Unreal Engine not found at '$ue'. Set the UE_ROOT Actions variable." }
+          "path=$ue" >> $env:GITHUB_OUTPUT
+        env:
+          UE_ROOT_VAR: ${{ vars.UE_ROOT }}
+
+      # Double precision + /MD CRT are baked into the .bat (matches UE5 LWC and
+      # the DLL CRT; a mismatch is a link-time error). Needs CMake + VS2022 C++.
+      - name: Build Box3D static lib (Win64)
+        shell: cmd
+        run: scripts\build_ue_lib.bat
+
+      # NOTE: the editor (modular) target is EXPECTED to fail the b3* link until
+      # the Windows dllexport work is done — see WINDOWS_BUILD.md. That failure
+      # here is the diagnostic, not a mistake. Monolithic (game) may succeed.
+      - name: Package plugin (RunUAT BuildPlugin, Win64)
+        shell: pwsh
+        run: |
+          & "${{ steps.ue.outputs.path }}\Engine\Build\BatchFiles\RunUAT.bat" BuildPlugin `
+            -Plugin="$env:GITHUB_WORKSPACE\unreal\HostProject\Plugins\Box3D\Box3D.uplugin" `
+            -Package="$env:RUNNER_TEMP\Box3DPluginWin64" `
+            -TargetPlatforms=Win64
+
+      - name: Upload packaged plugin
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Box3D-Win64
+          path: ${{ runner.temp }}\Box3DPluginWin64
+          if-no-files-found: warn
