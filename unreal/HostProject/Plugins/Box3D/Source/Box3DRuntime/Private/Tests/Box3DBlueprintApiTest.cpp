@@ -302,4 +302,129 @@ bool FBox3DContactEventTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DContactEndEventTest, "Box3D.BlueprintApi.ContactEndDelegate", Box3DBpApiTestFlags)
+bool FBox3DContactEndEventTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpContactEnd"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			// Static slab with contact events, top surface at Z=0.
+			AActor* GroundActor = World->SpawnActor<AActor>();
+			UBox3DBodyComponent* GroundBody = NewObject<UBox3DBodyComponent>(GroundActor);
+			GroundActor->SetRootComponent(GroundBody);
+			GroundBody->BodyType = EBox3DBodyType::Static;
+			GroundBody->SetWorldLocation(FVector(0, 0, -50.0));
+			GroundBody->RegisterComponent();
+			UBox3DBoxShapeComponent* Slab = NewObject<UBox3DBoxShapeComponent>(GroundActor);
+			Slab->HalfExtent = FVector(5000.0, 5000.0, 50.0);
+			Slab->bContactEvents = true;
+			Slab->AttachToComponent(GroundBody, FAttachmentTransformRules::KeepRelativeTransform);
+			Slab->RegisterComponent();
+
+			// Dynamic box with contact events, dropped onto the slab. Built
+			// explicitly (not via MakeBoxBody) so bContactEvents is set on the
+			// shape before body creation reads it.
+			AActor* BoxActor = World->SpawnActor<AActor>();
+			UBox3DBodyComponent* BoxBody = NewObject<UBox3DBodyComponent>(BoxActor);
+			BoxActor->SetRootComponent(BoxBody);
+			BoxBody->BodyType = EBox3DBodyType::Dynamic;
+			BoxBody->SetWorldLocation(FVector(0, 0, 200.0));
+			BoxBody->RegisterComponent();
+			UBox3DBoxShapeComponent* BoxShape = NewObject<UBox3DBoxShapeComponent>(BoxActor);
+			BoxShape->HalfExtent = FVector(25.0, 25.0, 25.0);
+			BoxShape->bContactEvents = true;
+			BoxShape->AttachToComponent(BoxBody, FAttachmentTransformRules::KeepRelativeTransform);
+			BoxShape->RegisterComponent();
+
+			UBox3DContactTestListener* Listener = NewObject<UBox3DContactTestListener>();
+			Listener->AddToRoot();
+			BoxBody->OnBox3DContactBegin.AddDynamic(Listener, &UBox3DContactTestListener::OnBegin);
+			BoxBody->OnBox3DContactEnd.AddDynamic(Listener, &UBox3DContactTestListener::OnEnd);
+
+			// Settle into resting contact: begin must fire against the ground.
+			for (int32 i = 0; i < 180; ++i)
+			{
+				Subsystem->Tick(1.0f / 60.0f);
+			}
+			bOk &= TestTrue(TEXT("Contact-begin fired while resting on the slab"), Listener->BeginCount >= 1);
+			bOk &= TestTrue(TEXT("Begin OtherActor is the ground"),
+				Listener->LastBeginOtherActor.Get() == GroundActor);
+			bOk &= TestEqual(TEXT("No contact-end yet while still resting"), Listener->EndCount, 0);
+
+			// Separate the pair: teleport the box far above the slab. The gizmo
+			// write-back zeroes velocity, so it will not immediately fall back.
+			BoxActor->SetActorLocation(FVector(0, 0, 2000.0));
+			for (int32 i = 0; i < 5; ++i)
+			{
+				Subsystem->Tick(1.0f / 60.0f);
+			}
+
+			bOk &= TestTrue(TEXT("Contact-end fired on separation"), Listener->EndCount >= 1);
+			bOk &= TestTrue(TEXT("End OtherActor is the ground"),
+				Listener->LastEndOtherActor.Get() == GroundActor);
+
+			Listener->RemoveFromRoot();
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DAddForceTest, "Box3D.BlueprintApi.AddForceAccelerates", Box3DBpApiTestFlags)
+bool FBox3DAddForceTest::RunTest(const FString& Parameters)
+{
+	// A constant force applied every fixed step for N steps must accelerate the
+	// body to v = F/m * t, in the correct direction, with no cross-axis leakage.
+	// Gravity is switched off so the applied force is the only influence.
+	UWorld* World = MakeGameWorld(TEXT("Box3DBpAddForce"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			// Build the body with GravityScale=0 (read at creation), no ground.
+			AActor* Actor = World->SpawnActor<AActor>();
+			UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(Actor);
+			Actor->SetRootComponent(Body);
+			Body->BodyType = EBox3DBodyType::Dynamic;
+			Body->GravityScale = 0.0f;
+			Body->SetWorldLocation(FVector(0, 0, 500.0));
+			Body->RegisterComponent();
+			UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Actor);
+			Shape->HalfExtent = FVector(25.0, 25.0, 25.0);
+			Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+			Shape->RegisterComponent();
+
+			bOk &= TestTrue(TEXT("Body valid"), Body->HasValidBody());
+			const float Mass = Body->GetBodyMass();
+			bOk &= TestTrue(TEXT("Mass ~125 kg for 0.5 m cube"), FMath::IsNearlyEqual(Mass, 125.0f, 1.0f));
+
+			// Asymmetric force so a dropped/mirrored/leaked axis would be caught.
+			const FVector Force(300000.0, -500000.0, 200000.0); // kg*cm/s^2
+			const float Dt = 1.0f / 60.0f;
+			const int32 N = 60;
+			for (int32 i = 0; i < N; ++i)
+			{
+				Body->AddForce(Force, true);
+				Subsystem->Tick(Dt);
+			}
+
+			// Impulse accumulated = Force * N * Dt; v = that / mass.
+			const FVector ExpectedV = Force * (N * Dt) / Mass;
+			const FVector V = Body->GetLinearVelocity();
+
+			bOk &= TestEqual(TEXT("vX matches F/m*t"), (double)V.X, (double)ExpectedV.X, 30.0);
+			bOk &= TestEqual(TEXT("vY matches F/m*t"), (double)V.Y, (double)ExpectedV.Y, 50.0);
+			bOk &= TestEqual(TEXT("vZ matches F/m*t"), (double)V.Z, (double)ExpectedV.Z, 30.0);
+			bOk &= TestTrue(TEXT("Direction correct: +X, -Y, +Z"),
+				V.X > 0.0 && V.Y < 0.0 && V.Z > 0.0);
+		}
+	}
+	DestroyGameWorld(World);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

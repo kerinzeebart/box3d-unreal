@@ -22,6 +22,13 @@ public:
 	UPROPERTY()
 	TObjectPtr<AActor> LastBeginOtherActor = nullptr;
 
+	// Whether the most recent OnEnd carried a non-null OtherActor. Distinguishes
+	// "no end fired" from "end fired with a null peer" (peer destroyed mid-contact).
+	bool bLastEndOtherActorValid = false;
+
+	UPROPERTY()
+	TObjectPtr<AActor> LastEndOtherActor = nullptr;
+
 	UFUNCTION()
 	void OnBegin(AActor* OtherActor, USceneComponent* OtherComponent)
 	{
@@ -33,5 +40,7 @@ public:
 	void OnEnd(AActor* OtherActor, USceneComponent* OtherComponent)
 	{
 		++EndCount;
+		LastEndOtherActor = OtherActor;
+		bLastEndOtherActorValid = (OtherActor != nullptr);
 	}
 };

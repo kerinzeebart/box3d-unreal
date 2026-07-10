@@ -16,6 +16,7 @@
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
 #include "Box3DBoxShapeComponent.h"
+#include "Box3DContactTestListener.h"
 #include "Box3DMath.h"
 #include "Box3DSphereShapeComponent.h"
 #include "Box3DWorldSubsystem.h"
@@ -387,6 +388,100 @@ bool FBox3DLiveSimGrabFromPileTest::RunTest(const FString& Parameters)
 		TickSteps(Subsystem, 30);
 		bOk &= TestTrue(TEXT("Released sphere is at rest (Z stable over 0.5 s)"),
 			FMath::Abs(Middle->GetComponentLocation().Z - MiddleZBefore) < 2.0);
+	}
+
+	DestroyLiveSimWorld(World);
+	return bOk;
+}
+
+// 6) Destroying a body mid-contact must not crash event dispatch and must not
+//    deref a dangling peer. A dynamic box rests (in contact) on a static slab,
+//    both with contact events; the SLAB actor is destroyed mid-contact. On the
+//    next step Box3D emits an end-touch event whose slab shape is already
+//    invalid — the subsystem's shape-validity guard resolves that peer to null.
+//
+//    Documented current behavior: the surviving box receives OnBox3DContactEnd
+//    with OtherActor == nullptr (never a stale pointer), the world drops exactly
+//    one body, and the box keeps simulating (falls, now that its floor is gone).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DContactEndOnDestroyTest, "Box3D.LiveSim.ContactEndOnDestroyDuringContact", Box3DLiveSimTestFlags)
+bool FBox3DContactEndOnDestroyTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = CreateLiveSimWorld(TEXT("Box3DLiveSimContactEndDestroy"));
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			DestroyLiveSimWorld(World);
+			return false;
+		}
+
+		// Static slab with contact events (top surface at Z=0).
+		AActor* GroundActor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* GroundBody = NewObject<UBox3DBodyComponent>(GroundActor);
+		GroundActor->SetRootComponent(GroundBody);
+		GroundBody->BodyType = EBox3DBodyType::Static;
+		GroundBody->SetWorldLocation(FVector(0, 0, -50.0));
+		GroundBody->RegisterComponent();
+		UBox3DBoxShapeComponent* Slab = NewObject<UBox3DBoxShapeComponent>(GroundActor);
+		Slab->HalfExtent = FVector(5000.0, 5000.0, 50.0);
+		Slab->bContactEvents = true;
+		Slab->AttachToComponent(GroundBody, FAttachmentTransformRules::KeepRelativeTransform);
+		Slab->RegisterComponent();
+
+		// Dynamic box with contact events, dropped onto the slab (the survivor).
+		AActor* BoxActor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* BoxBody = NewObject<UBox3DBodyComponent>(BoxActor);
+		BoxActor->SetRootComponent(BoxBody);
+		BoxBody->BodyType = EBox3DBodyType::Dynamic;
+		BoxBody->bEnableSleep = false; // stay awake so it falls the instant the floor goes
+		BoxBody->SetWorldLocation(FVector(0, 0, 100.0));
+		BoxBody->RegisterComponent();
+		UBox3DBoxShapeComponent* BoxShape = NewObject<UBox3DBoxShapeComponent>(BoxActor);
+		BoxShape->HalfExtent = FVector(25.0, 25.0, 25.0);
+		BoxShape->bContactEvents = true;
+		BoxShape->AttachToComponent(BoxBody, FAttachmentTransformRules::KeepRelativeTransform);
+		BoxShape->RegisterComponent();
+
+		UBox3DContactTestListener* Listener = NewObject<UBox3DContactTestListener>();
+		Listener->AddToRoot();
+		BoxBody->OnBox3DContactBegin.AddDynamic(Listener, &UBox3DContactTestListener::OnBegin);
+		BoxBody->OnBox3DContactEnd.AddDynamic(Listener, &UBox3DContactTestListener::OnEnd);
+
+		TickSteps(Subsystem, 120);
+		bOk &= TestTrue(TEXT("Box in resting contact with the slab (begin fired)"), Listener->BeginCount >= 1);
+		bOk &= TestEqual(TEXT("Box rests at half height"), BoxBody->GetComponentLocation().Z, 25.0, 2.0);
+
+		const int32 CountBefore = GetBodyCount(Subsystem);
+		bOk &= TestEqual(TEXT("World holds slab + box"), CountBefore, 2);
+		const double BoxZBeforeDestroy = BoxBody->GetComponentLocation().Z;
+
+		// Destroy the slab out from under the box, mid-contact.
+		bOk &= TestTrue(TEXT("Slab actor destroyed"), GroundActor->Destroy());
+		bOk &= TestEqual(TEXT("Body count dropped by exactly 1"), GetBodyCount(Subsystem), CountBefore - 1);
+
+		// Stepping now must not crash while dispatching the destroy-generated
+		// end-touch event with a dangling peer shape.
+		TickSteps(Subsystem, 60);
+
+		AddInfo(FString::Printf(TEXT("Observed contact-end count after destroy: %d"), Listener->EndCount));
+
+		bOk &= TestTrue(TEXT("Survivor still has a valid body"), BoxBody->HasValidBody());
+		bOk &= TestTrue(TEXT("Survivor keeps simulating (fell once its floor was destroyed)"),
+			BoxBody->GetComponentLocation().Z < BoxZBeforeDestroy - 25.0);
+
+		// The crux: if an end event fired, its peer must be null, never a stale
+		// pointer to the destroyed ground actor.
+		if (Listener->EndCount >= 1)
+		{
+			bOk &= TestFalse(TEXT("Contact-end peer is null (no dangling OtherActor)"),
+				Listener->bLastEndOtherActorValid);
+			bOk &= TestTrue(TEXT("Contact-end OtherActor is nullptr"),
+				Listener->LastEndOtherActor.Get() == nullptr);
+		}
+
+		Listener->RemoveFromRoot();
 	}
 
 	DestroyLiveSimWorld(World);

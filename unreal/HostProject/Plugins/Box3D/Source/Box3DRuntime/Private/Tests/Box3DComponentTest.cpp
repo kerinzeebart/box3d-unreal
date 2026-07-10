@@ -16,6 +16,10 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/WorldSettings.h"
 
+THIRD_PARTY_INCLUDES_START
+#include "box3d/box3d.h"
+THIRD_PARTY_INCLUDES_END
+
 static constexpr EAutomationTestFlags Box3DComponentTestFlags =
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
 	EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter;
@@ -141,6 +145,199 @@ bool FBox3DBodyComponentRestHeightTest::RunTest(const FString& Parameters)
 		}
 
 		bOk &= TestEqual(TEXT("Rest height == radius"), BallBody->GetComponentLocation().Z, 25.0, 1.0);
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
+}
+
+// Sleep/wake lifecycle: a dropped body settles and goes to sleep (IsBodyAwake
+// false); WakeBody() + an impulse re-wakes it and it responds (moves); a second
+// body with bEnableSleep=false never sleeps even after coming fully to rest.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DBodySleepsAndWakesTest, "Box3D.Components.BodySleepsAndWakes", Box3DComponentTestFlags)
+bool FBox3DBodySleepsAndWakesTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("Box3DSleepTest"));
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->GetWorldSettings()->NotifyBeginPlay();
+	World->GetWorldSettings()->NotifyMatchStarted();
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+			return false;
+		}
+
+		// Static ground slab: top surface at Z=0, spanning both drop columns.
+		AActor* GroundActor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* GroundBody = NewObject<UBox3DBodyComponent>(GroundActor);
+		GroundActor->SetRootComponent(GroundBody);
+		GroundBody->BodyType = EBox3DBodyType::Static;
+		GroundBody->SetWorldLocation(FVector(0, 0, -50.0));
+		GroundBody->RegisterComponent();
+		UBox3DBoxShapeComponent* Slab = NewObject<UBox3DBoxShapeComponent>(GroundActor);
+		Slab->HalfExtent = FVector(5000.0, 5000.0, 50.0);
+		Slab->AttachToComponent(GroundBody, FAttachmentTransformRules::KeepRelativeTransform);
+		Slab->RegisterComponent();
+
+		// Sleeper: default bEnableSleep=true, dropped from a modest height at X=0.
+		AActor* SleeperActor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* Sleeper = NewObject<UBox3DBodyComponent>(SleeperActor);
+		SleeperActor->SetRootComponent(Sleeper);
+		Sleeper->BodyType = EBox3DBodyType::Dynamic;
+		Sleeper->bEnableSleep = true;
+		Sleeper->SetWorldLocation(FVector(0, 0, 100.0));
+		Sleeper->RegisterComponent();
+		UBox3DBoxShapeComponent* SleeperShape = NewObject<UBox3DBoxShapeComponent>(SleeperActor);
+		SleeperShape->HalfExtent = FVector(25.0, 25.0, 25.0);
+		SleeperShape->AttachToComponent(Sleeper, FAttachmentTransformRules::KeepRelativeTransform);
+		SleeperShape->RegisterComponent();
+
+		// Insomniac: bEnableSleep=false, dropped 1000 cm to the side so the two
+		// bodies never interact.
+		AActor* InsomniacActor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* Insomniac = NewObject<UBox3DBodyComponent>(InsomniacActor);
+		InsomniacActor->SetRootComponent(Insomniac);
+		Insomniac->BodyType = EBox3DBodyType::Dynamic;
+		Insomniac->bEnableSleep = false;
+		Insomniac->SetWorldLocation(FVector(1000.0, 0, 100.0));
+		Insomniac->RegisterComponent();
+		UBox3DBoxShapeComponent* InsomniacShape = NewObject<UBox3DBoxShapeComponent>(InsomniacActor);
+		InsomniacShape->HalfExtent = FVector(25.0, 25.0, 25.0);
+		InsomniacShape->AttachToComponent(Insomniac, FAttachmentTransformRules::KeepRelativeTransform);
+		InsomniacShape->RegisterComponent();
+
+		bOk &= TestTrue(TEXT("Both bodies valid after registration"),
+			Sleeper->HasValidBody() && Insomniac->HasValidBody());
+		bOk &= TestTrue(TEXT("Sleeper starts awake"), Sleeper->IsBodyAwake());
+
+		// 5 s: ample for a 100 cm drop to settle and exceed the default 0.5 s
+		// time-to-sleep threshold.
+		for (int32 i = 0; i < 300; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		bOk &= TestFalse(TEXT("Sleeper fell asleep after settling"), Sleeper->IsBodyAwake());
+		bOk &= TestEqual(TEXT("Sleeper rests at half height on the slab"),
+			Sleeper->GetComponentLocation().Z, 25.0, 2.0);
+		bOk &= TestTrue(TEXT("Insomniac (bEnableSleep=false) never sleeps"), Insomniac->IsBodyAwake());
+		bOk &= TestEqual(TEXT("Insomniac also rests at half height"),
+			Insomniac->GetComponentLocation().Z, 25.0, 2.0);
+
+		// Explicit wake re-arms the body...
+		Sleeper->WakeBody();
+		bOk &= TestTrue(TEXT("WakeBody woke the sleeper"), Sleeper->IsBodyAwake());
+
+		// ...and it responds to a subsequent impulse: an upward kick lifts it.
+		const double PreKickZ = Sleeper->GetComponentLocation().Z;
+		const float Mass = Sleeper->GetBodyMass();
+		Sleeper->AddImpulse(FVector(0, 0, 200.0f * Mass), true); // ~200 cm/s up
+		bOk &= TestTrue(TEXT("Impulse keeps the sleeper awake"), Sleeper->IsBodyAwake());
+		for (int32 i = 0; i < 10; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+		bOk &= TestTrue(TEXT("Woken sleeper responded to the impulse (rose)"),
+			Sleeper->GetComponentLocation().Z > PreKickZ + 10.0);
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
+}
+
+// Sensor overlap path: the shape components expose no sensor flag, so the sensor
+// is built with the raw b3 C API directly in the subsystem's world (visitor too,
+// mirroring samples/sample_events.cpp). Proves the subsystem's OnSensorEvents
+// delegate reports begin+end overlap and that a sensor produces NO collision
+// response — the dynamic visitor passes straight through instead of resting on it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DSensorOverlapEventTest, "Box3D.Components.SensorOverlapEvent", Box3DComponentTestFlags)
+bool FBox3DSensorOverlapEventTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("Box3DSensorTest"));
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->GetWorldSettings()->NotifyBeginPlay();
+	World->GetWorldSettings()->NotifyMatchStarted();
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+			return false;
+		}
+
+		const b3WorldId WorldId = Subsystem->GetBox3DWorldId();
+
+		// Static sensor box (half-extent 1 m) centred at the origin. b3 units are
+		// meters; gravity is UE's -Z mapped straight through (Z stays up).
+		b3BodyDef SensorBodyDef = b3DefaultBodyDef();
+		SensorBodyDef.type = b3_staticBody;
+		SensorBodyDef.position = { 0.0f, 0.0f, 0.0f };
+		const b3BodyId SensorBody = b3CreateBody(WorldId, &SensorBodyDef);
+		b3ShapeDef SensorShapeDef = b3DefaultShapeDef();
+		SensorShapeDef.isSensor = true;
+		SensorShapeDef.enableSensorEvents = true;
+		const b3BoxHull SensorHull = b3MakeBoxHull(1.0f, 1.0f, 1.0f);
+		const b3ShapeId SensorShapeId = b3CreateHullShape(SensorBody, &SensorShapeDef, &SensorHull.base);
+
+		// Dynamic visitor box (half-extent 0.25 m) starting 3 m above the sensor.
+		b3BodyDef VisitorBodyDef = b3DefaultBodyDef();
+		VisitorBodyDef.type = b3_dynamicBody;
+		VisitorBodyDef.position = { 0.0f, 0.0f, 3.0f };
+		VisitorBodyDef.enableSleep = false;
+		const b3BodyId VisitorBody = b3CreateBody(WorldId, &VisitorBodyDef);
+		b3ShapeDef VisitorShapeDef = b3DefaultShapeDef();
+		VisitorShapeDef.enableSensorEvents = true;
+		const b3BoxHull VisitorHull = b3MakeBoxHull(0.25f, 0.25f, 0.25f);
+		b3CreateHullShape(VisitorBody, &VisitorShapeDef, &VisitorHull.base);
+
+		int32 BeginCount = 0;
+		int32 EndCount = 0;
+		FDelegateHandle Handle = Subsystem->OnSensorEvents.AddLambda(
+			[&](UBox3DWorldSubsystem&, const b3SensorEvents& Events)
+			{
+				for (int32 i = 0; i < Events.beginCount; ++i)
+				{
+					if (B3_ID_EQUALS(Events.beginEvents[i].sensorShapeId, SensorShapeId)) { ++BeginCount; }
+				}
+				for (int32 i = 0; i < Events.endCount; ++i)
+				{
+					if (B3_ID_EQUALS(Events.endEvents[i].sensorShapeId, SensorShapeId)) { ++EndCount; }
+				}
+			});
+
+		// 2 s: the visitor free-falls from 3 m, through the 1 m sensor, and out
+		// the bottom (enters ~0.55 s, exits well before 2 s).
+		for (int32 i = 0; i < 120; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		Subsystem->OnSensorEvents.Remove(Handle);
+
+		bOk &= TestTrue(TEXT("Sensor reported a begin-overlap"), BeginCount >= 1);
+		bOk &= TestTrue(TEXT("Sensor reported an end-overlap"), EndCount >= 1);
+
+		// No collision response: had the sensor blocked, the visitor would rest
+		// near Z=+1.25 m (on top of the 1 m sensor). Instead it falls clean
+		// through to well below the sensor's bottom face.
+		const b3Pos VisitorPos = b3Body_GetPosition(VisitorBody);
+		bOk &= TestTrue(
+			FString::Printf(TEXT("Dynamic visitor passed through the sensor (Z=%.2f m < -1.5)"), VisitorPos.z),
+			VisitorPos.z < -1.5f);
 	}
 
 	GEngine->DestroyWorldContext(World);

@@ -213,4 +213,85 @@ bool FBox3DStaticMobilityTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DParityAutoShapeNonCubeTest, "Box3D.Parity.AutoShapeFromNonCubeMesh", Box3DParityTestFlags)
+bool FBox3DParityAutoShapeNonCubeTest::RunTest(const FString& Parameters)
+{
+	// Auto-shape derivation must key off the mesh's local BOUNDS (a box hull),
+	// not off cube-shaped assumptions. Two cases share one slab:
+	//   (a) a Sphere mesh -> box hull sized to the sphere's bounds, rests with
+	//       its centre at the bounds' half-height.
+	//   (b) a Cube mesh under NON-UNIFORM scale -> box hull scaled per-axis,
+	//       rests at the scaled half-height.
+	// Expected heights are computed from the SAME GetBoundingBox() the
+	// production path reads, so the test tracks the derivation rather than
+	// hard-coding engine asset dimensions.
+	UWorld* World = CreateParityTestWorld(TEXT("Box3DParityAutoShapeNonCube"));
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+
+		SpawnGroundSlab(World);
+
+		UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+		UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		if (!TestNotNull(TEXT("Engine sphere mesh loaded"), SphereMesh) ||
+			!TestNotNull(TEXT("Engine cube mesh loaded"), CubeMesh))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+
+		// (a) Sphere mesh, uniform scale, at X=0. Rest Z = bounds half-extent Z.
+		const double SphereExtentZ = SphereMesh->GetBoundingBox().GetExtent().Z;
+		AActor* SphereActor = World->SpawnActor<AActor>();
+		UStaticMeshComponent* SphereRoot = NewObject<UStaticMeshComponent>(SphereActor);
+		SphereRoot->SetStaticMesh(SphereMesh);
+		SphereActor->SetRootComponent(SphereRoot);
+		SphereRoot->SetWorldLocation(FVector(0, 0, 300.0));
+		SphereRoot->RegisterComponent();
+		UBox3DBodyComponent* SphereBody = NewObject<UBox3DBodyComponent>(SphereActor);
+		SphereBody->BodyType = EBox3DBodyType::Dynamic;
+		SphereBody->AttachToComponent(SphereRoot, FAttachmentTransformRules::KeepRelativeTransform);
+		SphereBody->RegisterComponent();
+		bOk &= TestTrue(TEXT("Sphere body valid (auto-shape)"), SphereBody->HasValidBody());
+
+		// (b) Cube mesh under non-uniform scale, well to the side at X=2000.
+		const FVector CubeScale(0.5, 1.5, 2.0); // non-uniform on every axis
+		const double CubeExtentZ = CubeMesh->GetBoundingBox().GetExtent().Z * CubeScale.Z;
+		AActor* CubeActor = World->SpawnActor<AActor>();
+		UStaticMeshComponent* CubeRoot = NewObject<UStaticMeshComponent>(CubeActor);
+		CubeRoot->SetStaticMesh(CubeMesh);
+		CubeActor->SetRootComponent(CubeRoot);
+		CubeRoot->SetWorldScale3D(CubeScale);
+		CubeRoot->SetWorldLocation(FVector(2000.0, 0, 400.0));
+		CubeRoot->RegisterComponent();
+		UBox3DBodyComponent* CubeBody = NewObject<UBox3DBodyComponent>(CubeActor);
+		CubeBody->BodyType = EBox3DBodyType::Dynamic;
+		CubeBody->AttachToComponent(CubeRoot, FAttachmentTransformRules::KeepRelativeTransform);
+		CubeBody->RegisterComponent();
+		bOk &= TestTrue(TEXT("Cube body valid (auto-shape)"), CubeBody->HasValidBody());
+
+		for (int32 i = 0; i < 300; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		bOk &= TestEqual(
+			FString::Printf(TEXT("Sphere-mesh box rests at bounds half-height (%.1f cm)"), SphereExtentZ),
+			SphereActor->GetActorLocation().Z, SphereExtentZ, 3.0);
+		bOk &= TestEqual(
+			FString::Printf(TEXT("Non-uniform cube rests at scaled half-height (%.1f cm)"), CubeExtentZ),
+			CubeActor->GetActorLocation().Z, CubeExtentZ, 3.0);
+	}
+
+	DestroyParityTestWorld(World);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
