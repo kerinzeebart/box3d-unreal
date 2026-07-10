@@ -22,7 +22,7 @@ class UStaticMesh;
  * Place one of these plus an APharaonChopperPawn in a map and press Play.
  */
 UCLASS()
-class HOSTPROJECT_API APharaonTestArena : public AActor
+class BOX3DDEMOS_API APharaonTestArena : public AActor
 {
 	GENERATED_BODY()
 

@@ -36,7 +36,7 @@ class UBox3DWorldSubsystem;
  * directly alongside the subsystem tick.
  */
 UCLASS()
-class HOSTPROJECT_API APharaonAttackBoat : public AActor
+class BOX3DDEMOS_API APharaonAttackBoat : public AActor
 {
 	GENERATED_BODY()
 

@@ -24,9 +24,27 @@ struct FInputActionValue;
  *
  * Hull: a compound Box3D body — a long keel box plus a sterncastle, forecastle
  * and a flat helipad box on the sterncastle top, all shape children of the body
- * root. Placeholder engine-cube visuals are scaled to each box; every dimension
- * and attach point is a UPROPERTY so a galleon art pack drops in by resizing,
- * not recoding (see OnConstruction).
+ * root. Dimensions are calibrated to the real galleon art (SM_ShipMainBody_00:
+ * 58.36 m long, 16.25 m beam), so the collision boxes match the hull the player
+ * sees. Every dimension and attach point is a UPROPERTY so a different art pack
+ * drops in by resizing, not recoding (see OnConstruction).
+ *
+ * Physics axes are X-forward: the body's +X is the bow, +Y is starboard, +Z up.
+ * The keel box is centred on the body origin and spans ±KeelHalfExtent; the
+ * castles sit at the two X-ends, the helipad on the sterncastle top.
+ *
+ * Visual mesh (ShipMeshOverride): the galleon art's local frame is Y-along-length
+ * with the pointy BOW at mesh −Y and its bounds centred at mesh (0, −1222.8,
+ * 663.9) cm (asymmetric pivot). To sit that mesh on the X-forward body we apply,
+ * on HullMesh, a yaw of +90° (UE left-handed yaw: mesh −Y → pawn +X, so the bow
+ * points forward; mesh +Y stern → pawn −X) and a RelativeLocation that maps the
+ * mesh bounds centre onto the body origin. Under yaw +90° a mesh-local point
+ * (mx,my,mz) lands at pawn (−my, mx, mz), so the bounds centre (0,−1222.8,663.9)
+ * would land at (+1222.8, 0, 663.9); RelativeLocation = −that = (−1222.8, 0,
+ * −663.9) re-centres it on the origin. Both values are exposed as
+ * MeshRelativeRotation / MeshRelativeLocation. When ShipMeshOverride is unset
+ * (CI / no galleon assets), placeholder engine cubes scaled to each collision
+ * box are shown instead.
  *
  * Flotation: a UBox3DBuoyancyComponent with an explicit wide-base sample grid
  * along the keel. Righting torque is purely geometric — a sample on the low side
@@ -52,7 +70,7 @@ struct FInputActionValue;
  * simulates EnhancedInput.
  */
 UCLASS()
-class HOSTPROJECT_API APharaonShipPawn : public APawn
+class BOX3DDEMOS_API APharaonShipPawn : public APawn
 {
 	GENERATED_BODY()
 
@@ -97,39 +115,69 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UStaticMeshComponent> HelipadMesh;
 
+	/** Single galleon hull visual, shown only when ShipMeshOverride is set. Carries
+	 *  the mesh->body orientation (MeshRelativeRotation / MeshRelativeLocation). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UStaticMeshComponent> HullMesh;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<USpringArmComponent> SpringArm;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UCameraComponent> Camera;
 
-	// --- Hull geometry (resize these for the art pack) -----------------------
+	// --- Hull geometry (calibrated to SM_ShipMainBody_00; resize for other art) -
 
 	/** Main keel/hull box half-extents (cm). X=half length, Y=half beam,
-	 *  Z=half hull depth. ~ (900,220,150) is an 18 m galleon. */
+	 *  Z=half hull depth. (2918,812,484) matches the galleon's 58.36 m x 16.25 m
+	 *  hull (keel box spans the mesh X/Y bounds, full 9.68 m tall). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
-	FVector KeelHalfExtent = FVector(900.0, 220.0, 150.0);
+	FVector KeelHalfExtent = FVector(2918.0, 812.0, 484.0);
+
+	/** Fore/stern castle box half-extents (cm), shared by both castles. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
+	FVector SterncastleHalfExtent = FVector(875.0, 569.0, 323.0);
+
+	/** Sterncastle centre in body-local space (cm). Aft (-X), sitting on the deck
+	 *  top: X = -(KeelHalf.X - CastleHalf.X), Z = KeelHalf.Z + CastleHalf.Z. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
+	FVector SterncastleCenter = FVector(-2043.0, 0.0, 807.0);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
-	FVector SterncastleHalfExtent = FVector(250.0, 200.0, 150.0);
+	FVector ForecastleHalfExtent = FVector(875.0, 569.0, 323.0);
 
-	/** Sterncastle centre in body-local space (cm). Aft (-X), raised above the deck. */
+	/** Forecastle centre in body-local space (cm). Fore (+X), on the deck top. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
-	FVector SterncastleCenter = FVector(-620.0, 0.0, 300.0);
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
-	FVector ForecastleHalfExtent = FVector(200.0, 180.0, 120.0);
-
-	/** Forecastle centre in body-local space (cm). Fore (+X). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
-	FVector ForecastleCenter = FVector(700.0, 0.0, 270.0);
+	FVector ForecastleCenter = FVector(2043.0, 0.0, 807.0);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
-	FVector HelipadHalfExtent = FVector(250.0, 200.0, 12.0);
+	FVector HelipadHalfExtent = FVector(700.0, 500.0, 15.0);
 
-	/** Helipad centre in body-local space (cm); sits on the sterncastle top. */
+	/** Helipad centre in body-local space (cm); sits on the sterncastle top
+	 *  (Z = sterncastle top + helipad half height). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
-	FVector HelipadCenter = FVector(-620.0, 0.0, 462.0);
+	FVector HelipadCenter = FVector(-2043.0, 0.0, 1145.0);
+
+	// --- Hull visual mesh override -------------------------------------------
+
+	/** Optional galleon hull mesh. When set, it is loaded at OnConstruction and
+	 *  shown on HullMesh with MeshRelativeRotation/Location; the placeholder cubes
+	 *  are hidden. Left unset (CI / no galleon assets) the cubes are shown. UMCP
+	 *  sets this to /Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00 in a BP
+	 *  child or instance. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
+	TSoftObjectPtr<UStaticMesh> ShipMeshOverride;
+
+	/** HullMesh rotation relative to the body. Default yaw +90° turns the art's
+	 *  Y-along-length frame (bow at mesh −Y) so the bow points to pawn +X forward. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
+	FRotator MeshRelativeRotation = FRotator(0.0, 90.0, 0.0);
+
+	/** HullMesh location relative to the body (cm). Default (−1222.8, 0, −663.9)
+	 *  re-centres SM_ShipMainBody_00's bounds centre (0,−1222.8,663.9) onto the
+	 *  body origin after the yaw. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
+	FVector MeshRelativeLocation = FVector(-1222.8, 0.0, -663.9);
 
 	/** Keel mass density (kg/m^3). The dominant draft control: lower = floats
 	 *  higher. Resting keel submersion ~= (keel mass + superstructure) /
@@ -159,28 +207,37 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy", meta = (ClampMin = "0"))
 	float FluidDensity = 1000.0f;
 
-	/** Per-sample linear drag (N per m/s). High values settle bob/surge fast
-	 *  (the ship glides to rest instead of bobbing) at the cost of top speed. */
+	/** Total displaced volume (cm^3) fed to the buoyancy component. Live-editor
+	 *  validated for this hull at 7.6e9 cm^3 (7600 m^3): with the ~4057 t mass it
+	 *  floats at ~half draft. Set explicitly (not auto-derived from the box
+	 *  volume) so displacement is decoupled from the collision-box dimensions. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy", meta = (ClampMin = "0"))
-	float BuoyancyLinearDrag = 20000.0f;
+	float TotalDisplacedVolume = 7.6e9f;
+
+	/** Per-sample linear drag (N per m/s). High values settle bob/surge fast
+	 *  (the ship glides to rest instead of bobbing) at the cost of top speed.
+	 *  Live-editor validated at 5e5 for this hull. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy", meta = (ClampMin = "0"))
+	float BuoyancyLinearDrag = 500000.0f;
 
 	/** Angular drag (N*m per rad/s) — damps roll/pitch/yaw wobble so heel
-	 *  settles to a steady lean. */
+	 *  settles to a steady lean. Live-editor validated at 2e8 for this hull. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy", meta = (ClampMin = "0"))
-	float BuoyancyAngularDrag = 50000.0f;
+	float BuoyancyAngularDrag = 2.0e8f;
 
 	/** Keel sample grid: columns along length (X). More = smoother pitch. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy", meta = (ClampMin = "1"))
-	int32 SampleGridLength = 4;
+	int32 SampleGridLength = 3;
 
 	/** Keel sample grid: rows across beam (Y). >=2 gives roll righting. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy", meta = (ClampMin = "1"))
 	int32 SampleGridBeam = 2;
 
-	/** Fraction of the keel half-extents the sample grid spans (0..1). Wider
-	 *  (near 1) = stiffer roll righting. */
+	/** Fraction of the keel half-extents the sample grid spans (0..1). 1.0 puts
+	 *  the outer samples at the keel ends (±KeelHalfExtent), spanning the full
+	 *  58 m length for pitch and the full beam for roll righting. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy", meta = (ClampMin = "0.1", ClampMax = "1"))
-	float SampleSpanFraction = 0.85f;
+	float SampleSpanFraction = 1.0f;
 
 	/** Body-local Z of the sample plane (cm). Raise to sit the ship deeper
 	 *  (more draft); lower to float higher. Fine draft trim. */
@@ -194,9 +251,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail")
 	FVector WindDirection = FVector(1.0, 0.35, 0.0);
 
-	/** Peak sail drive force at full sheet running downwind, in Newtons. */
+	/** Peak sail drive force at full sheet running downwind, in Newtons. Sized so
+	 *  the ~4057 t hull reaches ~8-10 kn downwind against buoyancy linear drag:
+	 *  steady speed v = (WindStrength * (1 + SailStallOffset)) / (Nsamples *
+	 *  BuoyancyLinearDrag * submergedFraction). With 6 keel samples, drag 5e5 and
+	 *  ~0.53 submersion that drag coefficient is ~1.6e6 N*s/m, so 5.5e6 N gives
+	 *  ~8.7 kn. (A first-pass ~4e6 estimate assumed a coarser ~4-sample drag set;
+	 *  the keel-spanning 3x2 grid needed for stable pitch + roll raises it.) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail", meta = (ClampMin = "0"))
-	float WindStrength = 120000.0f;
+	float WindStrength = 5.5e6f;
 
 	/** Stall offset added to dot(wind,forward): >0 lets a beam reach still draw.
 	 *  Pointing into the wind (dot <= -offset) produces zero drive. */
@@ -208,24 +271,29 @@ public:
 	float SailTrimRate = 0.6f;
 
 	/** Body-local point the sail force is applied at (cm). Height above the deck
-	 *  is the heel lever arm: higher = more lean for the same drive. */
+	 *  is the heel lever arm: higher = more lean for the same drive. Z=2900 puts
+	 *  it at the ~29 m mast head of the real galleon. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail")
-	FVector MastForcePoint = FVector(0.0, 0.0, 900.0);
+	FVector MastForcePoint = FVector(0.0, 0.0, 2900.0);
 
 	// --- Rudder --------------------------------------------------------------
 
-	/** Yaw torque per unit rudder, scaled by mass and speed. Turn authority. */
+	/** Yaw torque per unit rudder, scaled by mass and speed. Turn authority.
+	 *  Raised ~37x (with the ~37x hull mass) so the much larger rotational inertia
+	 *  of the 58 m hull still answers the helm. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "0"))
-	float RudderYawGain = 18000.0f;
+	float RudderYawGain = 660000.0f;
 
 	/** Forward speed (cm/s) at which the rudder reaches full authority. Below
 	 *  it, authority scales down linearly — no steerage way at rest. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "1"))
 	float RudderFullSpeedCmS = 300.0f;
 
-	/** Absolute clamp on rudder yaw torque (UE units, kg*cm^2/s^2). */
+	/** Absolute clamp on rudder yaw torque (UE units, kg*cm^2/s^2). Scaled up with
+	 *  RudderYawGain*Mass so it sits above the nominal full-helm torque (~2.7e12
+	 *  at 4057 t) and only caps runaway, not normal steering. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "0"))
-	float MaxRudderTorque = 4.0e9f;
+	float MaxRudderTorque = 5.5e12f;
 
 	// --- Camera --------------------------------------------------------------
 
@@ -233,7 +301,7 @@ public:
 	float CameraPitchDegrees = -35.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Camera", meta = (ClampMin = "0"))
-	float CameraDistance = 3000.0f;
+	float CameraDistance = 8000.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Camera", meta = (ClampMin = "0"))
 	float CameraLagSpeed = 3.0f;
@@ -329,6 +397,9 @@ protected:
 private:
 	UBox3DWorldSubsystem* GetSubsystem() const;
 	void ApplyHullDimensions();
+	/** Show ShipMeshOverride on HullMesh (loaded, oriented) and hide the cubes,
+	 *  or show the placeholder cubes when no override is set. */
+	void ApplyShipMesh();
 	void ConfigureBuoyancy();
 	void BuildDefaultInput();
 	void UpdateCamera();

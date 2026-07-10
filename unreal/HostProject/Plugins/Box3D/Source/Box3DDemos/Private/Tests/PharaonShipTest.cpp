@@ -93,19 +93,21 @@ bool FPharaonShipFloatsTest::RunTest(const FString& Parameters)
 
 		Ship->SetSailSetting(0.0f);
 		Ship->SetRudderInput(0.0f);
-		StepShip(Ship, Sub, 300); // 5 s to settle
+		StepShip(Ship, Sub, 600); // 10 s to settle (a 4057 t hull settles slowly)
 
 		const double BodyZ = Ship->GetActorLocation().Z;
 		const double Draft = double(Ship->WaterLevelZ) + double(Ship->KeelHalfExtent.Z) - BodyZ;
 		const FVector Up = Ship->GetActorUpVector();
 		const double Vz = FMath::Abs(Ship->Body->GetLinearVelocity().Z);
 
+		// The galleon (keel half-depth 484 cm) floats at roughly half draft on the
+		// live-validated 7.6e9 cm^3 displacement, so Draft sits near the keel depth.
 		bOk &= TestTrue(FString::Printf(TEXT("Draft in sane band (%.1f cm)"), Draft),
-			Draft > 40.0 && Draft < 260.0);
+			Draft > 300.0 && Draft < 800.0);
 		bOk &= TestTrue(FString::Printf(TEXT("Deck above water (bodyZ %.1f > waterline)"), BodyZ),
 			BodyZ + Ship->KeelHalfExtent.Z > Ship->WaterLevelZ);
 		bOk &= TestTrue(FString::Printf(TEXT("Upright (up.Z=%.3f > 0.985)"), Up.Z), Up.Z > 0.985);
-		bOk &= TestTrue(FString::Printf(TEXT("Settled vertically (|vz|=%.1f cm/s)"), Vz), Vz < 30.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Settled vertically (|vz|=%.1f cm/s)"), Vz), Vz < 40.0);
 	}
 	TearDownWorld(World);
 	return bOk;
@@ -220,7 +222,7 @@ bool FPharaonDeckCargoTest::RunTest(const FString& Parameters)
 		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownWorld(World); return false; }
 		Ship->WindDirection = FVector(1.0, 0.0, 0.0); // straight downwind, no heel
 		Ship->SetSailSetting(0.0f);
-		StepShip(Ship, Sub, 150); // settle the hull
+		StepShip(Ship, Sub, 300); // settle the hull (heavy galleon settles slowly)
 
 		const int32 Wanted = 4;
 		const int32 Got = Ship->SpawnDeckCargo(Wanted);

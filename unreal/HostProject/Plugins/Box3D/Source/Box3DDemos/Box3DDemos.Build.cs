@@ -11,13 +11,20 @@ public class Box3DDemos : ModuleRules
 		// Deliberately NOT depending on Box3DLibrary: the static lib may only
 		// live in Box3DRuntime (single copy of Box3D global state; see
 		// Box3DRuntime.Build.cs). Headers and b3* symbols come via Box3DRuntime.
+		// Box3DWater supplies the buoyancy component the Operation Pharaon ship
+		// and attack boats float on. EnhancedInput + InputCore drive the player
+		// chopper/ship pawns (mapping contexts/actions are built in C++ — no
+		// editor input assets), so this module carries them wherever it deploys.
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
 			"Engine",
 			"UMG",
-			"Box3DRuntime"
+			"Box3DRuntime",
+			"Box3DWater",
+			"EnhancedInput",
+			"InputCore"
 		});
 	}
 }

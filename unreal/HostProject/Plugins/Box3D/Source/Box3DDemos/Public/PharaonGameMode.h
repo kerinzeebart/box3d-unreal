@@ -38,7 +38,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPharaonMissionStateChanged, EPharao
  * possessed player. Nothing here touches plugin source.
  */
 UCLASS()
-class HOSTPROJECT_API APharaonGameMode : public AGameModeBase
+class BOX3DDEMOS_API APharaonGameMode : public AGameModeBase
 {
 	GENERATED_BODY()
 

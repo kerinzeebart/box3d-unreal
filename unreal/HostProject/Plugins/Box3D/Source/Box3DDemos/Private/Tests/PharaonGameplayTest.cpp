@@ -121,8 +121,9 @@ bool FPharaonAttackBoatTest::RunTest(const FString& Parameters)
 			Sub->Tick(DT);
 		}
 
-		// Skiff 3000 cm to +X, bow pointed at the ship (forward = -X, yaw 180).
-		APharaonAttackBoat* Boat = SpawnBoat(World, FVector(3000.0, 0, 0.0), 180.0f, Ship, 0.0f);
+		// Skiff 8000 cm to +X (clear of the 58 m hull's +2918 cm bow), bow pointed
+		// at the ship (forward = -X, yaw 180).
+		APharaonAttackBoat* Boat = SpawnBoat(World, FVector(8000.0, 0, 0.0), 180.0f, Ship, 0.0f);
 		if (!TestNotNull(TEXT("Boat"), Boat)) { TearDownWorld(World); return false; }
 		bOk &= TestTrue(TEXT("Boat body valid"), Boat->Body && Boat->Body->HasValidBody());
 
@@ -163,8 +164,11 @@ bool FPharaonAttackBoatTest::RunTest(const FString& Parameters)
 		bOk &= TestFalse(TEXT("Skiff despawned after the blast"), IsValid(Boat));
 		bOk &= TestTrue(FString::Printf(TEXT("Ship booked hull damage (%.0f)"), Ship->GetHullDamage()),
 			Ship->GetHullDamage() > 0.0f);
-		bOk &= TestTrue(FString::Printf(TEXT("Ship took a velocity kick (%.1f cm/s)"), ShipSpeedPeak),
-			ShipSpeedPeak > 3.0);
+		// The kick is impulse / mass; against the ~4057 t hull a single skiff blast
+		// (3e6 impulse) nudges it only a fraction of a cm/s, so the bar is small —
+		// it proves the ram transferred momentum, not that it staggered the galleon.
+		bOk &= TestTrue(FString::Printf(TEXT("Ship took a velocity kick (%.2f cm/s)"), ShipSpeedPeak),
+			ShipSpeedPeak > 0.1);
 	}
 	TearDownWorld(World);
 	return bOk;

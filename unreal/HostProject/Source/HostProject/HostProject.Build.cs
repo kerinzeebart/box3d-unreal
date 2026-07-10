@@ -8,21 +8,15 @@ public class HostProject : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		// Box3DRuntime re-exports the b3* symbols and the plugin's UE-facing API
-		// (body/shape/joint components, world subsystem). Box3DWater adds the
-		// buoyancy component. Never depend on Box3DLibrary directly (iron rule:
-		// exactly one copy of Box3D's global world table lives in Box3DRuntime).
-		// EnhancedInput + InputCore drive the chopper (mapping contexts/actions
-		// are built in C++ — no editor input assets).
+		// The host project is a bare shell: all gameplay and physics content
+		// lives in the Box3D plugin (Operation Pharaon pawns/arena/tests now ship
+		// in the Box3DDemos module so they deploy with the plugin). Keep the
+		// minimal primary-game-module dependency set here.
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
-			"Engine",
-			"Box3DRuntime",
-			"Box3DWater",
-			"EnhancedInput",
-			"InputCore"
+			"Engine"
 		});
 	}
 }

@@ -41,7 +41,7 @@ struct FInputActionValue;
  * never simulates EnhancedInput.
  */
 UCLASS()
-class HOSTPROJECT_API APharaonChopperPawn : public APawn
+class BOX3DDEMOS_API APharaonChopperPawn : public APawn
 {
 	GENERATED_BODY()
 

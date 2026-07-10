@@ -36,7 +36,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE(FPharaonFuelEvent);
  * without simulating a full landing.
  */
 UCLASS(ClassGroup = (Pharaon), meta = (BlueprintSpawnableComponent))
-class HOSTPROJECT_API UPharaonResourceComponent : public UActorComponent
+class BOX3DDEMOS_API UPharaonResourceComponent : public UActorComponent
 {
 	GENERATED_BODY()
 

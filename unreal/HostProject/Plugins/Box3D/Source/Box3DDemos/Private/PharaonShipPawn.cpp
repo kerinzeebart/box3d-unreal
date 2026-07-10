@@ -86,6 +86,14 @@ APharaonShipPawn::APharaonShipPawn()
 	ForecastleMesh = MakeVisual(TEXT("ForecastleMesh"));
 	HelipadMesh = MakeVisual(TEXT("HelipadMesh"));
 
+	// Single galleon hull mesh, shown only when ShipMeshOverride is set (see
+	// ApplyShipMesh). No default mesh: it stays hidden until an override loads.
+	HullMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HullMesh"));
+	HullMesh->SetupAttachment(Body);
+	HullMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HullMesh->SetGenerateOverlapEvents(false);
+	HullMesh->SetVisibility(false);
+
 	// --- Deterministic pontoon buoyancy. Grid/volume set in ConfigureBuoyancy. ---
 	Buoyancy = CreateDefaultSubobject<UBox3DBuoyancyComponent>(TEXT("Buoyancy"));
 
@@ -104,12 +112,14 @@ APharaonShipPawn::APharaonShipPawn()
 	Camera->SetupAttachment(SpringArm, USpringArmComponent::SocketName);
 
 	ApplyHullDimensions();
+	ApplyShipMesh();
 }
 
 void APharaonShipPawn::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
 	ApplyHullDimensions();
+	ApplyShipMesh();
 }
 
 void APharaonShipPawn::ApplyHullDimensions()
@@ -166,6 +176,39 @@ void APharaonShipPawn::ApplyHullDimensions()
 	SizeVisual(HelipadMesh, HelipadHalfExtent, HelipadCenter);
 }
 
+void APharaonShipPawn::ApplyShipMesh()
+{
+	if (!HullMesh)
+	{
+		return;
+	}
+
+	// Load the galleon hull if an override is set. The art's frame is Y-along-
+	// length with the bow at mesh −Y; MeshRelativeRotation (yaw +90°) turns it so
+	// the bow faces pawn +X, and MeshRelativeLocation re-centres the mesh bounds
+	// on the body origin (see the class header for the full derivation).
+	UStaticMesh* Hull = ShipMeshOverride.IsNull() ? nullptr : ShipMeshOverride.LoadSynchronous();
+	const bool bUseOverride = (Hull != nullptr);
+
+	if (bUseOverride)
+	{
+		HullMesh->SetStaticMesh(Hull);
+		HullMesh->SetRelativeLocationAndRotation(MeshRelativeLocation, MeshRelativeRotation);
+		HullMesh->SetRelativeScale3D(FVector::OneVector);
+	}
+	HullMesh->SetVisibility(bUseOverride);
+
+	// The placeholder cubes stand in only when there is no galleon mesh.
+	const bool bShowCubes = !bUseOverride;
+	for (UStaticMeshComponent* M : { KeelMesh.Get(), SterncastleMesh.Get(), ForecastleMesh.Get(), HelipadMesh.Get() })
+	{
+		if (M)
+		{
+			M->SetVisibility(bShowCubes);
+		}
+	}
+}
+
 void APharaonShipPawn::ConfigureBuoyancy()
 {
 	if (!Buoyancy)
@@ -177,13 +220,11 @@ void APharaonShipPawn::ConfigureBuoyancy()
 	Buoyancy->LinearDragCoefficient = BuoyancyLinearDrag;
 	Buoyancy->AngularDragCoefficient = BuoyancyAngularDrag;
 
-	// The keel is the part that actually sits in the water, so its box volume is
-	// the displaced volume (the castles ride above the waterline). Fixing this
-	// keeps resting draft predictable regardless of the inflated shape-bounds
-	// AABB the buoyancy solver would otherwise use.
-	const double KeelVolumeCm3 =
-		double(KeelHalfExtent.X * 2.0) * double(KeelHalfExtent.Y * 2.0) * double(KeelHalfExtent.Z * 2.0);
-	Buoyancy->TotalDisplacedVolume = float(KeelVolumeCm3);
+	// Displacement is set explicitly (live-editor validated, see
+	// TotalDisplacedVolume) rather than auto-derived from the keel box, so resting
+	// draft stays predictable and is decoupled from the collision-box dimensions
+	// (the castles ride above the waterline and must not inflate displacement).
+	Buoyancy->TotalDisplacedVolume = TotalDisplacedVolume;
 
 	// Explicit wide-base sample grid along the keel: length x beam at one depth.
 	Buoyancy->SamplePointsLocal.Reset();
@@ -267,12 +308,11 @@ void APharaonShipPawn::UpdateSail(float DeltaSeconds)
 	{
 		bLoggedUnderway = true;
 		// Diagnostics: log tonnage + predicted flotation the first valid step.
-		const double KeelVolumeM3 =
-			double(KeelHalfExtent.X * 2.0) * double(KeelHalfExtent.Y * 2.0) * double(KeelHalfExtent.Z * 2.0) * 1e-6;
-		const double SubmergedFrac = KeelVolumeM3 > 0.0 ? double(Mass) / (double(FluidDensity) * KeelVolumeM3) : 0.0;
+		const double DisplacedM3 = double(TotalDisplacedVolume) * 1e-6;
+		const double SubmergedFrac = DisplacedM3 > 0.0 ? double(Mass) / (double(FluidDensity) * DisplacedM3) : 0.0;
 		UE_LOG(LogPharaon, Log,
-			TEXT("MONTE CRISTO SYSTEM DIAGNOSTICS - PHARAON AFLOAT: DISPLACEMENT %.1f T, KEEL DISPLACED VOL %.1f M3, PREDICTED SUBMERSION %.0f%%"),
-			Mass / 1000.0f, KeelVolumeM3, SubmergedFrac * 100.0);
+			TEXT("MONTE CRISTO SYSTEM DIAGNOSTICS - PHARAON AFLOAT: DISPLACEMENT %.1f T, DISPLACED VOL %.1f M3, PREDICTED SUBMERSION %.0f%%"),
+			Mass / 1000.0f, DisplacedM3, SubmergedFrac * 100.0);
 	}
 
 	// --- Sail drive: scalar magnitude, directed along the world wind ----------
