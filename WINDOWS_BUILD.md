@@ -38,30 +38,53 @@ scripts\build_ue_lib.bat
 ```
 
 Key build requirements (already set inside `build_ue_lib.bat`, do not change
-lightly): `BOX3D_DOUBLE_PRECISION=ON` (matches UE5 Large World Coordinates — a
-mismatch renames `b3CreateWorld` and fails at link) and
+lightly): `BUILD_SHARED_LIBS=ON` (builds `box3d.dll` — see below),
+`BOX3D_DOUBLE_PRECISION=ON` (matches UE5 Large World Coordinates — a mismatch
+renames `b3CreateWorld` and fails at link) and
 `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL` i.e. `/MD` (UE links the DLL
 CRT; `/MT` would fail with `LNK2038`).
 
-## Expected result — the Win64 blocker
+## Win64 = box3d.dll (the modular-build fix, now drafted)
 
-The **editor / modular** build (2a, and the editor target inside 2b) is
-**expected to fail** to link the `b3*` symbols today. This is the known Win64
-blocker, not a regression:
+Windows DLLs don't re-export imported symbols the way Mac/Linux dylibs do, so
+the old "link the static lib into one module and re-export via default
+visibility" trick doesn't resolve `b3*` for `Box3DDemos`/`Box3DEditor` in a
+**modular/editor** build. The fix (implemented in this branch) builds Box3D as a
+**DLL** so there is one copy of Box3D's global state in `box3d.dll` and every UE
+module imports it:
 
-- The lib is linked into **exactly one** module (`Box3DRuntime`) so Box3D's
-  global world table isn't duplicated per-module; `Box3DRuntime` re-exports the
-  `b3*` symbols via **default visibility**. That works for Mac/Linux dylibs but
-  **not** Windows DLLs (which export nothing by default).
-- Fix direction: build box3d as a **DLL** with `BOX3D_EXPORT` (`__declspec(dllexport/dllimport)`)
-  for modular/editor builds. See the comment in
-  `unreal/HostProject/Plugins/Box3D/Source/Box3DRuntime/Box3DRuntime.Build.cs`
-  and the Win64 risk-table row in `PLAN.md` (workspace root, macOS side).
-- Do **not** "fix" the link error by linking the lib into more modules — that
-  duplicates global state and segfaults at runtime.
+- **`scripts/build_ue_lib.bat`** builds shared → produces `lib/Win64/box3d.lib`
+  (import lib) and `bin/Win64/box3d.dll`. `box3d`'s public API is already tagged
+  `B3_API`/`BOX3D_EXPORT`; `BUILD_SHARED_LIBS=ON` turns that into
+  `__declspec(dllexport)` automatically (`include/box3d/base.h`).
+- **`Box3DLibrary.Build.cs`** (Win64) links the import lib, defines `BOX3D_DLL`
+  (`__declspec(dllimport)`), delay-loads `box3d.dll`, and stages it next to the
+  plugin binaries via `RuntimeDependencies`.
+- **`Box3DRuntime.Build.cs`** makes `Box3DLibrary` a **public** dep on Win64 (it
+  stays private on Mac/Linux) so the import lib + `BOX3D_DLL` propagate to
+  `Box3DDemos`/`Box3DEditor`, which call `b3*` directly.
+- **`Box3DRuntimeModule.cpp`** loads `box3d.dll` explicitly in `StartupModule`
+  (the Windows loader searches next to the `.exe`, not next to a plugin module),
+  so every delay-load thunk resolves against the same instance.
 
-Monolithic (packaged game) Win64 builds may succeed before the dllexport work
-is done; the modular editor build is the case that breaks.
+Mac/Linux are **unchanged** (static lib, private link, default-visibility
+re-export). This preserves architecture-contract invariant #1 (exactly one copy
+of Box3D's global world table) — on Windows that single copy lives in
+`box3d.dll` rather than in one linked module. Do **not** "fix" anything here by
+linking the lib into more modules on Mac/Linux — that duplicates state and
+segfaults.
+
+### What to validate on the Windows machine
+
+1. `scripts\build_ue_lib.bat` produces **both** `box3d.lib` and `box3d.dll`.
+2. The **editor** build (2a) now links (this was the blocker). If a specific
+   `b3*` symbol is still unresolved, check it is tagged `B3_API` in
+   `include/box3d/*.h` — a public function missing that tag won't be exported
+   from the DLL.
+3. At editor startup, `LogBox3D` shows **no** "failed to load box3d.dll" error,
+   and a Box3D demo actually simulates (proves the DLL loaded and global state
+   is shared across modules).
+4. Packaging build (2b) stages `box3d.dll` into the packaged `Binaries/Win64`.
 
 ## Self-hosted runner CI (optional, automated)
 

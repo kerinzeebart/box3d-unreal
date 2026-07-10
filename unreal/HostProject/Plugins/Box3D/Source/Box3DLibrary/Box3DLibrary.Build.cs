@@ -17,7 +17,20 @@ public class Box3DLibrary : ModuleRules
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
+			// Windows links Box3D as a DLL: box3d.lib here is the IMPORT lib, and
+			// BOX3D_DLL makes the headers use __declspec(dllimport). Every UE
+			// module that references b3* resolves against this import lib and
+			// binds at runtime to the single box3d.dll (one copy of Box3D global
+			// state -- architecture-contract invariant #1). box3d.dll is
+			// delay-loaded and staged next to the plugin binaries; Box3DRuntime's
+			// StartupModule loads it explicitly (the Windows loader searches next
+			// to the .exe, not next to a plugin module).
 			PublicAdditionalLibraries.Add(Path.Combine(ModuleDirectory, "lib", "Win64", "box3d.lib"));
+			PublicDefinitions.Add("BOX3D_DLL");
+			PublicDelayLoadDLLs.Add("box3d.dll");
+			RuntimeDependencies.Add(
+				Path.Combine("$(BinaryOutputDir)", "box3d.dll"),
+				Path.Combine(ModuleDirectory, "bin", "Win64", "box3d.dll"));
 		}
 		else if (Target.Platform == UnrealTargetPlatform.Mac)
 		{
