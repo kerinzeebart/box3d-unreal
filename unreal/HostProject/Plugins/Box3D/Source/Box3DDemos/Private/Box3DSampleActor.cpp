@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DSampleActor.h"
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"

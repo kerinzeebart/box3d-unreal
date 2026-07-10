@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Phase 1 additions in a real (transient, ticked) game world: capsule shape
 // rest height and the instanced-bodies fast path (same pattern as
 // Box3DComponentTest.cpp).

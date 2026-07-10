@@ -23,9 +23,10 @@ esac
 
 EXTRA_ARGS=()
 if [[ "$UE_PLATFORM" == "Mac" ]]; then
-	# UE 5.8 editor on Apple Silicon is arm64. Override for universal:
-	#   UE_LIB_ARCHS="arm64;x86_64" scripts/build_ue_lib.sh
-	EXTRA_ARGS+=("-DCMAKE_OSX_ARCHITECTURES=${UE_LIB_ARCHS:-arm64}")
+	# Default to a universal (arm64 + x86_64) macOS lib so a fresh release build
+	# matches the shipped binary. Override the architecture set with, e.g.:
+	#   UE_LIB_ARCHS="arm64" scripts/build_ue_lib.sh
+	EXTRA_ARGS+=("-DCMAKE_OSX_ARCHITECTURES=${UE_LIB_ARCHS:-arm64;x86_64}")
 	# Match UE 5.8's macOS deployment target so the linker doesn't warn about
 	# object files built for a newer OS than the editor links against.
 	EXTRA_ARGS+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=${UE_MACOS_TARGET:-14.0}")

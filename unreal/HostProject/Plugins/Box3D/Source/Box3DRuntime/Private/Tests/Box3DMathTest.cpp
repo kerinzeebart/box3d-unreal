@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Automation tests for Box3DMath.h — the single UE<->Box3D conversion layer.
 //
 // Handedness errors are silent (a consistently mirrored world still "works"),

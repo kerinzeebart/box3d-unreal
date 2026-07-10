@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Phase 3 tier 1: automatic Take Recorder capture of demo scenes.
 //
 // When a PIE/simulate session starts and the world contains an

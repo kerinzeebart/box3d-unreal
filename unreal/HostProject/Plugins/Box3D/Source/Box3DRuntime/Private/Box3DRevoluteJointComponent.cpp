@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DRevoluteJointComponent.h"
 
 THIRD_PARTY_INCLUDES_START

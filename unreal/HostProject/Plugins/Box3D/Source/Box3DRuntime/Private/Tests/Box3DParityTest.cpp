@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Simulate-In-Editor authoring parity tests: auto-derived shapes from a static
 // mesh, drive-actor-root semantics (body component as a child of a mesh root),
 // and gizmo-style external-move write-back into the Box3D body.

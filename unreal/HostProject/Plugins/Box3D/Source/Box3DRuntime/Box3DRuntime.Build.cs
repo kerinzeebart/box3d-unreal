@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 using System.IO;
 using UnrealBuildTool;
 

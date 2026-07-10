@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DCapsuleShapeComponent.h"
 #include "Box3DMath.h"
 

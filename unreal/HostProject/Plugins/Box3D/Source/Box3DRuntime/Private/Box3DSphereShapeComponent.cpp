@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DSphereShapeComponent.h"
 #include "Box3DMath.h"
 

@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #pragma once
 
 // The ONLY place UE <-> Box3D unit and handedness conversion lives.

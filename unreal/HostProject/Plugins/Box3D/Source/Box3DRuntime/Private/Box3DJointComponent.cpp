@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DJointComponent.h"
 #include "Box3DBodyComponent.h"
 #include "Box3DMath.h"

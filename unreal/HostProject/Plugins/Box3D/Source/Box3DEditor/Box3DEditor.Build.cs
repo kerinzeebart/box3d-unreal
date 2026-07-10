@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 using UnrealBuildTool;
 
 public class Box3DEditor : ModuleRules

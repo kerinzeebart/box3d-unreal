@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Simulate-mode interaction tests: UBox3DWorldSubsystem::ShootProjectile and
 // the grab/drag scheme (kinematic mouse body + motor joint) ported from the
 // upstream samples host, exercised in a real (transient, ticked) game world.

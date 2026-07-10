@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Revolute (hinge) joint: a dynamic body pinned to a static anchor by a hinge
 // stays at the pivot radius instead of free-falling. Exercises the two-body
 // wiring, lazy creation, and frame conversion in UBox3DJointComponent.

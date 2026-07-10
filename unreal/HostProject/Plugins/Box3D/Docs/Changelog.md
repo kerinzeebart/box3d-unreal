@@ -3,6 +3,24 @@
 All notable changes to the Box3D plugin. This project uses Box3D (MIT, © Erin
 Catto) as its simulation backend; see [README](../README.md) for attribution.
 
+## 0.2.0 — beta (in development)
+
+Marketplace-readiness pass; no simulation behavior changes.
+
+- **Docs restructure:** developer/build workflow moved out of the README into a
+  dedicated `Docs/Building.md`; README install flow rewritten for a Fab buyer
+  (enable plugin → restart). Added this `Docs/Changelog.md`.
+- **Tests:** 7 new automation tests covering previously shipped-but-untested
+  surface (body sleep/wake, contact-end delegate, sensor overlap, force
+  accelerates, multi-world isolation, contact-end on destroy during contact,
+  auto-shape from non-cube meshes).
+- **Plugin metadata:** `Box3D.uplugin` gains marketplace fields —
+  `EngineVersion` 5.8.0, `SupportedTargetPlatforms` (Win64/Mac/Linux),
+  `CreatedBy` kerinzeebart, `DocsURL`; version bumped to 0.2.0.
+- **Licensing:** per-file copyright headers across all seller-authored source;
+  bundled `LICENSE` (plugin MIT grant + upstream Box3D MIT, © Erin Catto) and
+  `Docs/ThirdPartyNotices.md`.
+
 ## 0.1.0 — beta (in development)
 
 First working build: Box3D drives Unreal actor transforms end-to-end, verified in

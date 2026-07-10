@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Live-simulation evaluation suite: proves an ACTIVE Box3D simulation can be
 // authored and interacted with while running, with parity to how native UE
 // physics behaves in editor Simulate mode — bodies spawned mid-run simulate,

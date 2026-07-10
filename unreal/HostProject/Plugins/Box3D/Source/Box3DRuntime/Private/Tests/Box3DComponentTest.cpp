@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // End-to-end component test: UBox3DBodyComponent + UBox3DSphereShapeComponent
 // in a real (transient, ticked) game world. Proves body creation from component
 // transforms, fixed-step simulation via the subsystem, move-event dispatch, and

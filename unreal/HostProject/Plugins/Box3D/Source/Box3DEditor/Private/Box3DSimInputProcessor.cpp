@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DSimInputProcessor.h"
 
 #include "Box3DWorldSubsystem.h"

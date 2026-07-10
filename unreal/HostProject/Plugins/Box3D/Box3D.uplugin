@@ -1,15 +1,22 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "0.1.0",
+	"Version": 2,
+	"VersionName": "0.2.0",
 	"FriendlyName": "Box3D",
 	"Description": "Box3D 3D physics engine integration: simulation world subsystem, body/shape components, demo scenes, and Take Recorder / Sequencer workflows.",
 	"Category": "Physics",
-	"CreatedBy": "Box3D-Unreal",
+	"CreatedBy": "kerinzeebart",
 	"CreatedByURL": "https://github.com/kerinzeebart/box3d-unreal",
+	"DocsURL": "https://github.com/kerinzeebart/box3d-unreal",
+	"EngineVersion": "5.8.0",
 	"CanContainContent": true,
 	"IsBetaVersion": true,
 	"Installed": false,
+	"SupportedTargetPlatforms": [
+		"Win64",
+		"Mac",
+		"Linux"
+	],
 	"Modules": [
 		{
 			"Name": "Box3DRuntime",

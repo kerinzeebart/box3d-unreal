@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Each demo actor must build its scene on BeginPlay (correct body count) and
 // actually simulate (bodies move). Small scene parameters keep this fast.
 

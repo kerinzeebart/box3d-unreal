@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Editor-viewport mouse interactions for Box3D simulate/PIE sessions.
 //
 // Interaction contract (parity with the Box3D samples host MouseDown/MouseUp/

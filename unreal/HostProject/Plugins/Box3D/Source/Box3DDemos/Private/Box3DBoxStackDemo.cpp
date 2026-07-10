@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DBoxStackDemo.h"
 
 ABox3DBoxStackDemo::ABox3DBoxStackDemo()

@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DInstancedBodiesComponent.h"
 #include "Box3DMath.h"
 #include "Box3DRuntimeLog.h"

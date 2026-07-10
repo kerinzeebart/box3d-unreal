@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 #include "Box3DLargePyramidDemo.h"
 
 ABox3DLargePyramidDemo::ABox3DLargePyramidDemo()

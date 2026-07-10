@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // World-isolation tests: each UWorld owns an independent UBox3DWorldSubsystem
 // backed by a separate b3 world (Box3D allows up to 128). Stepping one world's
 // subsystem must not advance another's, and tearing a world down must leave the

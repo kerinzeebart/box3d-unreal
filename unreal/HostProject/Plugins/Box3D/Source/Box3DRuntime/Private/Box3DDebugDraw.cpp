@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // b3DebugDraw -> DrawDebug* helpers (world line batcher, one-frame lifetime).
 // Only the callbacks with a natural UE primitive are implemented; the rest keep
 // the no-op stubs from b3DefaultDebugDraw. Shape outlines require the

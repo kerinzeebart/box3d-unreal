@@ -1,3 +1,5 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
 // Blueprint runtime-physics API: impulses, velocity get/set, and world ray
 // casts on UBox3DBodyComponent / UBox3DWorldSubsystem. Exercises the UE<->Box3D
 // conversions on the way in and out (a wrong scale/sign here fails the asserts,
