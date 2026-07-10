@@ -46,6 +46,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Pharaon|Arena", meta = (ClampMin = "0"))
 	int32 ShipDeckCargoCount = 6;
 
+	/** Arm the Operation Pharaon defense loop (APharaonGameMode director spawns
+	 *  hostile-skiff waves against the ship). Default false so existing tests and
+	 *  a plain fly-around PIE stay calm. Requires bSpawnShip. */
+	UPROPERTY(EditAnywhere, Category = "Pharaon|Arena")
+	bool bSpawnGameLoop = false;
+
 protected:
 	virtual void BeginPlay() override;
 

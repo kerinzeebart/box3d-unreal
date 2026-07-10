@@ -13,6 +13,7 @@ class UBox3DBodyComponent;
 class UBox3DBoxShapeComponent;
 class UBox3DDistanceJointComponent;
 class UBox3DWorldSubsystem;
+class UPharaonResourceComponent;
 class UInputMappingContext;
 class UInputAction;
 struct FInputActionValue;
@@ -66,6 +67,10 @@ public:
 	/** Winch cable joint at the belly hardpoint. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UBox3DDistanceJointComponent> Winch;
+
+	/** Fuel + ammo consumables (refuel/rearm on the Monte Cristo's helipad). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UPharaonResourceComponent> Resources;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<USpringArmComponent> SpringArm;
@@ -126,6 +131,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Winch", meta = (ClampMin = "0"))
 	float WinchMaxForceN = 20000.0f;
 
+	// --- Gun tuning ----------------------------------------------------------
+
+	/** Impulse a gun round dumps into the body it hits, kg*cm/s. Sized to flip a
+	 *  skiff or scatter deck cargo (the Desert Strike kinetic feel). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Gun", meta = (ClampMin = "0"))
+	float GunImpulse = 1.2e6f;
+
+	/** Effective gun range, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Gun", meta = (ClampMin = "0"))
+	float GunRange = 20000.0f;
+
 	// --- Input assets (optional designer overrides) --------------------------
 	// Left null => the pawn builds equivalents in C++ at construction.
 
@@ -146,6 +162,9 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
 	TObjectPtr<UInputAction> WinchReelAction;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
+	TObjectPtr<UInputAction> FireGunAction;
 
 	// --- Flight-model API (also the automation entry points) -----------------
 
@@ -185,6 +204,22 @@ public:
 
 	bool IsWinchAttached() const;
 
+	/** Current collective stick magnitude [0..1] (read by the resource model for
+	 *  the climb fuel surcharge). */
+	float GetCollectiveMagnitude() const { return FMath::Abs(CollectiveInput); }
+
+	// --- Gun API (also the automation entry point) ---------------------------
+
+	/** Fire one round: consume ammo, line-trace from Start along Dir, and drive
+	 *  GunImpulse into the hit body at the impact point. Returns true if a body
+	 *  was struck. No-op (and a "GUNS DRY" log) when out of ammo. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Gun")
+	bool FireGunAt(const FVector& Start, const FVector& Dir);
+
+	/** LMB: fire along the camera's aim. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Gun")
+	bool FireGun();
+
 protected:
 	virtual void BeginPlay() override;
 
@@ -198,6 +233,7 @@ private:
 	void OnYaw(const FInputActionValue& Value);
 	void OnWinchReel(const FInputActionValue& Value);
 	void OnWinchToggle(const FInputActionValue& Value);
+	void OnFireGun(const FInputActionValue& Value);
 
 	// Desired-input state, written by handlers, read by UpdateFlight.
 	float CollectiveInput = 0.0f;

@@ -297,6 +297,32 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Deck")
 	int32 SpawnDeckCargo(int32 Count);
 
+	// --- Damage / survival (the Monte Cristo's condition) --------------------
+
+	/** Accumulated hull damage past which the ship is lost, in received-impulse
+	 *  units (kg*cm/s). Tuned so a handful of skiff rams breaches her. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "1"))
+	float HullDamageThreshold = 1.0e7f;
+
+	/** Running total of the impulse magnitude the hull has absorbed (kg*cm/s). */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Pharaon|Damage")
+	float HullDamage = 0.0f;
+
+	/** Book damage from an absorbed impulse magnitude (kg*cm/s). Thematic log. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
+	void ApplyHullDamage(float ReceivedImpulseMagnitude);
+
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
+	float GetHullDamage() const { return HullDamage; }
+
+	/** Hull integrity as a percentage [0..100]. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
+	float GetHullIntegrityPercent() const;
+
+	/** Deck-cargo bodies spawned by SpawnDeckCargo, tracked so the game mode can
+	 *  count how many have gone overboard. */
+	const TArray<TWeakObjectPtr<ABox3DBodyActor>>& GetDeckCargo() const { return DeckCargo; }
+
 protected:
 	virtual void BeginPlay() override;
 
@@ -319,4 +345,7 @@ private:
 
 	bool bLoggedUnderway = false;
 	float KnotsLogAccumulator = 0.0f;
+
+	// Deck cargo spawned via SpawnDeckCargo, tracked for the loss condition.
+	TArray<TWeakObjectPtr<ABox3DBodyActor>> DeckCargo;
 };

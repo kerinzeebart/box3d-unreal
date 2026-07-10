@@ -2,6 +2,7 @@
 
 #include "PharaonChopperPawn.h"
 #include "PharaonLog.h"
+#include "PharaonResourceComponent.h"
 
 #include "Box3DBodyComponent.h"
 #include "Box3DBodyTypes.h"
@@ -51,6 +52,7 @@ APharaonChopperPawn::APharaonChopperPawn()
 	Hull->HalfExtent = FVector(200.0, 80.0, 70.0);
 	Hull->Density = 120.0f;
 	Hull->Friction = 0.6f;
+	Hull->bContactEvents = true; // so the resource model can detect a helipad landing
 
 	// Visual placeholder cube, scaled to the hull; user swaps in real art later.
 	FuselageMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("FuselageMesh"));
@@ -68,6 +70,9 @@ APharaonChopperPawn::APharaonChopperPawn()
 	Winch = CreateDefaultSubobject<UBox3DDistanceJointComponent>(TEXT("Winch"));
 	Winch->SetupAttachment(Body);
 	Winch->SetRelativeLocation(FVector(0.0, 0.0, -100.0));
+
+	// Fuel + ammo. Non-scene component; the pawn drives it each fixed step.
+	Resources = CreateDefaultSubobject<UPharaonResourceComponent>(TEXT("Resources"));
 
 	// Top-down chase camera — NOT physics. Absolute rotation so it ignores the
 	// chopper's bank/yaw and stays world-aligned; lag lets it trail smoothly.
@@ -110,6 +115,10 @@ float APharaonChopperPawn::GetHoverThrustNewtons() const
 void APharaonChopperPawn::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (Resources)
+	{
+		Resources->UpdateResources(DeltaSeconds, GetCollectiveMagnitude());
+	}
 	UpdateFlight(DeltaSeconds);
 }
 
@@ -154,6 +163,12 @@ void APharaonChopperPawn::UpdateFlight(float /*DeltaSeconds*/)
 	}
 	const float MaxThrustUE = HoverForceUE * (1.0f + CollectiveAuthority) * 1.5f + 1.0f;
 	ThrustUE = FMath::Clamp(ThrustUE, 0.0f, MaxThrustUE);
+	// Fuel starvation cuts thrust authority (autorotation-ish mush-down); rotor
+	// torque authority is unaffected, so the pilot still has attitude control.
+	if (Resources)
+	{
+		ThrustUE *= Resources->GetThrustAuthorityScale();
+	}
 	Body->AddForce(UpVec * ThrustUE, true);
 
 	// --- Cyclic: PD torque leaning body-up toward the tilt target ----------
@@ -264,6 +279,61 @@ bool APharaonChopperPawn::IsWinchAttached() const
 	return Winch && Winch->HasValidJoint();
 }
 
+// --- Gun --------------------------------------------------------------------
+
+bool APharaonChopperPawn::FireGunAt(const FVector& Start, const FVector& Dir)
+{
+	UBox3DWorldSubsystem* Sub = GetSubsystem();
+	if (!Sub)
+	{
+		return false;
+	}
+	if (Resources && !Resources->TryConsumeAmmo(1))
+	{
+		return false; // out of rounds
+	}
+
+	const FVector DirN = Dir.GetSafeNormal();
+	if (DirN.IsNearlyZero())
+	{
+		return false;
+	}
+	const FVector End = Start + DirN * GunRange;
+
+	FBox3DHitResult Hit;
+	if (!Sub->LineTraceSingle(Start, End, Hit) || !Hit.bBlockingHit || !Hit.HitActor)
+	{
+		UE_LOG(LogPharaon, Log, TEXT("PHARAON-1 GUNS - ROUNDS AWAY, NO IMPACT (SPLASH)"));
+		return false;
+	}
+
+	if (UBox3DBodyComponent* HitBody = Hit.HitActor->FindComponentByClass<UBox3DBodyComponent>())
+	{
+		// Kinetic hit: drive the round's momentum into the body at the impact
+		// point. An off-centre/top-edge strike imparts spin -> flips a skiff.
+		HitBody->AddImpulseAtLocation(DirN * GunImpulse, Hit.ImpactPoint, true);
+		UE_LOG(LogPharaon, Log,
+			TEXT("PHARAON-1 GUNS - ROUNDS ON %s AT %.0f M, %.0f kN*s DELIVERED"),
+			*Hit.HitActor->GetName(), Hit.Distance / 100.0f, GunImpulse / 1000.0f);
+		return true;
+	}
+	return false;
+}
+
+bool APharaonChopperPawn::FireGun()
+{
+	// Aim along the camera's forward (the pilot's line of sight); fall back to the
+	// airframe's nose if there is no camera.
+	FVector Start = GetActorLocation();
+	FVector Dir = GetActorForwardVector();
+	if (Camera)
+	{
+		Start = Camera->GetComponentLocation();
+		Dir = Camera->GetForwardVector();
+	}
+	return FireGunAt(Start, Dir);
+}
+
 // --- Enhanced Input ---------------------------------------------------------
 
 void APharaonChopperPawn::BuildDefaultInput()
@@ -292,6 +362,11 @@ void APharaonChopperPawn::BuildDefaultInput()
 	{
 		WinchToggleAction = NewObject<UInputAction>(this, TEXT("IA_WinchToggle"));
 		WinchToggleAction->ValueType = EInputActionValueType::Boolean;
+	}
+	if (!FireGunAction)
+	{
+		FireGunAction = NewObject<UInputAction>(this, TEXT("IA_FireGun"));
+		FireGunAction->ValueType = EInputActionValueType::Boolean;
 	}
 
 	if (MappingContext)
@@ -339,6 +414,9 @@ void APharaonChopperPawn::BuildDefaultInput()
 
 	// Winch attach/release toggle: F.
 	MappingContext->MapKey(WinchToggleAction, EKeys::F);
+
+	// Gun: left mouse button.
+	MappingContext->MapKey(FireGunAction, EKeys::LeftMouseButton);
 }
 
 void APharaonChopperPawn::PawnClientRestart()
@@ -376,6 +454,7 @@ void APharaonChopperPawn::SetupPlayerInputComponent(UInputComponent* PlayerInput
 		EIC->BindAction(WinchReelAction, ETriggerEvent::Triggered, this, &APharaonChopperPawn::OnWinchReel);
 		EIC->BindAction(WinchReelAction, ETriggerEvent::Completed, this, &APharaonChopperPawn::OnWinchReel);
 		EIC->BindAction(WinchToggleAction, ETriggerEvent::Started, this, &APharaonChopperPawn::OnWinchToggle);
+		EIC->BindAction(FireGunAction, ETriggerEvent::Started, this, &APharaonChopperPawn::OnFireGun);
 	}
 }
 
@@ -402,4 +481,9 @@ void APharaonChopperPawn::OnWinchReel(const FInputActionValue& Value)
 void APharaonChopperPawn::OnWinchToggle(const FInputActionValue& /*Value*/)
 {
 	WinchToggle();
+}
+
+void APharaonChopperPawn::OnFireGun(const FInputActionValue& /*Value*/)
+{
+	FireGun();
 }

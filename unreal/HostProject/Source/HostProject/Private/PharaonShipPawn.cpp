@@ -115,11 +115,14 @@ void APharaonShipPawn::OnConstruction(const FTransform& Transform)
 void APharaonShipPawn::ApplyHullDimensions()
 {
 	// Shapes: half-extents + local placement. Keel at the body origin.
+	// Every hull box reports contacts so a ramming skiff and a landing chopper are
+	// both detectable via the body's contact stream (both sides need this flag).
 	if (Keel)
 	{
 		Keel->HalfExtent = KeelHalfExtent;
 		Keel->Density = KeelDensity;
 		Keel->Friction = HullFriction;
+		Keel->bContactEvents = true;
 		Keel->SetRelativeLocation(FVector::ZeroVector);
 	}
 	if (Sterncastle)
@@ -127,6 +130,7 @@ void APharaonShipPawn::ApplyHullDimensions()
 		Sterncastle->HalfExtent = SterncastleHalfExtent;
 		Sterncastle->Density = SuperstructureDensity;
 		Sterncastle->Friction = HullFriction;
+		Sterncastle->bContactEvents = true;
 		Sterncastle->SetRelativeLocation(SterncastleCenter);
 	}
 	if (Forecastle)
@@ -134,6 +138,7 @@ void APharaonShipPawn::ApplyHullDimensions()
 		Forecastle->HalfExtent = ForecastleHalfExtent;
 		Forecastle->Density = SuperstructureDensity;
 		Forecastle->Friction = HullFriction;
+		Forecastle->bContactEvents = true;
 		Forecastle->SetRelativeLocation(ForecastleCenter);
 	}
 	if (Helipad)
@@ -141,6 +146,7 @@ void APharaonShipPawn::ApplyHullDimensions()
 		Helipad->HalfExtent = HelipadHalfExtent;
 		Helipad->Density = SuperstructureDensity;
 		Helipad->Friction = HelipadFriction;
+		Helipad->bContactEvents = true;
 		Helipad->SetRelativeLocation(HelipadCenter);
 	}
 
@@ -363,7 +369,26 @@ ABox3DBodyActor* APharaonShipPawn::SpawnCrate(const FVector& LocalCenter)
 	CrateBuoyancy->RegisterComponent();
 
 	Crate->FinishSpawning(Xf);
+	DeckCargo.Add(Crate);
 	return Crate;
+}
+
+void APharaonShipPawn::ApplyHullDamage(float ReceivedImpulseMagnitude)
+{
+	HullDamage += FMath::Max(0.0f, ReceivedImpulseMagnitude);
+	UE_LOG(LogPharaon, Warning,
+		TEXT("MONTE CRISTO HULL HIT - ABSORBED %.0f kN*s, INTEGRITY %.0f%% (%.0f / %.0f)"),
+		FMath::Max(0.0f, ReceivedImpulseMagnitude) / 1000.0f, GetHullIntegrityPercent(),
+		HullDamage, HullDamageThreshold);
+}
+
+float APharaonShipPawn::GetHullIntegrityPercent() const
+{
+	if (HullDamageThreshold <= 0.0f)
+	{
+		return 0.0f;
+	}
+	return FMath::Clamp(100.0f * (1.0f - HullDamage / HullDamageThreshold), 0.0f, 100.0f);
 }
 
 int32 APharaonShipPawn::SpawnDeckCargo(int32 Count)

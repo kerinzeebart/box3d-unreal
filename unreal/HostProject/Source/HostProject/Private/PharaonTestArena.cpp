@@ -1,6 +1,7 @@
 // Copyright 2026 kerinzeebart. All Rights Reserved.
 
 #include "PharaonTestArena.h"
+#include "PharaonGameMode.h"
 #include "PharaonLog.h"
 #include "PharaonShipPawn.h"
 
@@ -77,6 +78,18 @@ void APharaonTestArena::BeginPlay()
 				const int32 Lashed = Ship->SpawnDeckCargo(ShipDeckCargoCount);
 				UE_LOG(LogPharaon, Log,
 					TEXT("MONTE CRISTO OPS: PHARAON ON STATION - %d CRATES ON DECK, SAILS READY"), Lashed);
+
+				// --- Arm the defense loop (opt-in) ---------------------------
+				if (bSpawnGameLoop)
+				{
+					APharaonGameMode* Director = World->SpawnActor<APharaonGameMode>(APharaonGameMode::StaticClass());
+					if (Director)
+					{
+						Director->BeginMission(Ship);
+						UE_LOG(LogPharaon, Log,
+							TEXT("MONTE CRISTO OPS: DEFENSE LOOP ARMED - HOSTILE WAVES INBOUND"));
+					}
+				}
 			}
 		}
 	}
