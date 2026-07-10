@@ -1,0 +1,78 @@
+# Changelog
+
+All notable changes to the Box3D plugin. This project uses Box3D (MIT, © Erin
+Catto) as its simulation backend; see [README](../README.md) for attribution.
+
+## 0.1.0 — beta (in development)
+
+First working build: Box3D drives Unreal actor transforms end-to-end, verified in
+UE 5.8 on macOS. Reconstructed from the plugin's development history.
+
+### Core simulation
+
+- `UBox3DWorldSubsystem`: one Box3D world per game/PIE/Simulate world, stepped on a
+  fixed 60 Hz timestep with an accumulator, event polling after each step, and
+  render interpolation between fixed-step poses. Tunable via `box3d.*` console
+  variables (`Hz`, `SubSteps`, `Workers`, `DebugDraw`, `SmokeTest`).
+- `Box3DMath.h`: the single unit/handedness conversion layer between UE
+  (cm, Z-up, left-handed) and Box3D (m, right-handed), with automation tests
+  including functional handedness checks.
+- Body and shape components: `UBox3DBodyComponent` plus box / sphere / capsule
+  shape components, and the `ABox3DBodyActor` convenience actor.
+- `UBox3DInstancedBodiesComponent` for high-body-count scenes (one instanced-mesh
+  instance per body, batched move-event sync).
+- Debug draw of joints, shape bounds, and contacts.
+- Auto-promotion of a driven component to *Movable* mobility for non-static bodies.
+
+### Authoring parity (Simulate-in-Editor)
+
+- Add a `Box3DBodyComponent` to a mesh actor and press Simulate — a box collision
+  shape is auto-derived from the mesh bounds; no manual shape setup required.
+- Editor gizmo write-back during Simulate (teleport + zero velocities).
+- In-Simulate interaction: Shift+LMB shoots a projectile, Ctrl+LMB grabs and drags
+  a body.
+- Visual-only preview of demo scenes before Simulate.
+
+### Blueprint / scripting surface
+
+- Runtime physics on `UBox3DBodyComponent`: impulses, force, torque, angular
+  impulse, linear/angular velocity get/set, sleep control, and mass.
+- Per-body contact-begin / contact-end delegates.
+- `LineTraceSingle` ray cast on the world subsystem returning `FBox3DHitResult`.
+
+### Joints
+
+- `UBox3DJointComponent` base + `UBox3DRevoluteJointComponent` (hinge).
+- Revolute angle limits (`bEnableLimit`, `LowerAngle`/`UpperAngle` in degrees) with
+  the handedness-of-angle sign verified by a functional test.
+- `GetCurrentAngleDegrees` (`BlueprintCallable`) reads the live hinge angle.
+
+### Demos
+
+- Four ported sample scenes: box stack, falling boxes, large pyramid, dominoes,
+  each with a tunable parameter and a ground slab.
+
+### Recording
+
+- Take Recorder tier-1 auto-recording of `ABox3DBodyActor` instances into a Level
+  Sequence (`bUseActorBodies` + `bAutoRecordTake`).
+
+### Platform / build
+
+- Four-module plugin (`Box3DLibrary` / `Box3DRuntime` / `Box3DDemos` /
+  `Box3DEditor`) with `build_ue_lib.{sh,bat}` scripts building the required
+  double-precision native library.
+- Fix: exactly one copy of Box3D's global state across modules (Mac/Linux link the
+  static lib privately into `Box3DRuntime` and re-export `b3*`).
+- Win64 DLL export path drafted (`box3d.dll` + import lib, `BOX3D_DLL`, delay-load,
+  explicit `StartupModule` load) so modular/editor builds resolve `b3*` — not yet
+  built or validated on Windows.
+- `Config/FilterPlugin.ini`, explicit includes for standalone game-target builds,
+  and the `Takes` plugin dependency declared in `Box3D.uplugin`.
+
+### Docs & QA
+
+- Usage and Limitations documentation.
+- Live-simulation eval suite; move-event dispatch guarded against mid-dispatch body
+  destruction.
+- Fixes: misleading demo body-count log, and the `box3d.Workers` CVar help text.

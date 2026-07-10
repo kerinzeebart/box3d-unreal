@@ -174,6 +174,12 @@ component's local Z axis and are otherwise pinned. Optional swing limits:
 | `bEnableLimit` | Clamp the swing (e.g. a door that opens 0–90°). |
 | `LowerAngle` / `UpperAngle` | Limits in **degrees**, UE convention, relative to the pose at play start. The component handles the UE↔Box3D handedness sign internally. |
 
+Read the live hinge angle from Blueprint or C++:
+
+| Function | Effect |
+|---|---|
+| `GetCurrentAngleDegrees()` | `BlueprintCallable`. Current hinge angle in degrees (UE convention, relative to the pose at play start); returns `0` until the joint has formed. |
+
 Both bodies must exist before the joint forms, so — because component `BeginPlay`
 order isn't guaranteed — the joint is created as soon as both bodies are valid
 (in `BeginPlay`, retried after each step until it succeeds).
@@ -203,6 +209,14 @@ class (e.g. `/Script/Box3DDemos.Box3DBoxStackDemo`) and press Simulate.
 | `Box3DFallingBoxesDemo` | `LayerCount` | 1–100 |
 | `Box3DLargePyramidDemo` | `BaseCount` | 1–150 |
 | `Box3DDominoesDemo` | `RingCount` | 1–40 |
+
+Every demo also inherits from the `ABox3DSampleActor` base:
+
+| Property | Default | Notes |
+|---|---|---|
+| `GroundHalfExtent` | `(10000, 10000, 100)` cm | Ground slab half extents; the slab's top surface sits at the actor's Z. |
+| `bUseActorBodies` | `false` | Spawn one `ABox3DBodyActor` per body instead of instanced-mesh instances (see body modes below). |
+| `bAutoRecordTake` | `false` | With `bUseActorBodies`, auto-add every body actor as a Take Recorder source and record across PIE (see [Recording](#recording-to-a-level-sequence)). |
 
 Each demo has two body modes:
 
@@ -283,21 +297,36 @@ call from graphs; no-ops on a body that hasn't been created yet:
 | `OnBox3DContactBegin` / `OnBox3DContactEnd` *(events)* | Fire when a shape on this body starts/stops touching another body's shape; give `(OtherActor, OtherComponent)`. **Both** touching shapes must have `bContactEvents` enabled. `Other*` are null when the other body is a demo ground (C-API) or an instanced body. |
 
 On **`UBox3DWorldSubsystem`** (reach it via *Get World Subsystem → Box3D World
-Subsystem*):
+Subsystem*), the **only `BlueprintCallable`** function is the ray cast:
 
 | Function | Effect |
 |---|---|
 | `LineTraceSingle(Start, End, OutHit)` | Closest-hit ray cast; returns a `FBox3DHitResult` (`bBlockingHit`, `ImpactPoint`, `ImpactNormal`, `Distance`, `HitActor`, `HitComponent`). |
-| `ShootProjectile` / `TryGrabBody` / `UpdateGrab` / `ReleaseGrab` | Interaction (also bound to Shift/Ctrl+LMB). |
 
-Plus `AddBox3DInstance` on `UBox3DInstancedBodiesComponent` for the high-count path.
+The Simulate-mode interaction entry points are **C++ only** (not exposed to
+Blueprint). They are also bound to Shift/Ctrl+LMB by the editor module:
+
+| Function | Effect |
+|---|---|
+| `ShootProjectile(Origin, Direction, ...)` | Spawn a bullet-enabled projectile sphere fired along `Direction`. Returns the spawned `ABox3DBodyActor`. |
+| `TryGrabBody(RayOrigin, RayDirection)` | Grab the dynamic body under the ray with a kinematic mouse body + motor joint. |
+| `UpdateGrab(RayOrigin, RayDirection)` | Move the current drag target. |
+| `ReleaseGrab()` | Release the grabbed body. |
+| `IsGrabbing()` | Whether a body is currently grabbed. |
+
+Plus `AddBox3DInstance` (`BlueprintCallable`) on `UBox3DInstancedBodiesComponent`
+for the high-count path.
 
 ### Still C++ only / not yet exposed
 
 - **Sensor events** — native C++ delegate on the subsystem (`OnSensorEvents`);
   no Blueprint node yet. (Contact events *are* now in Blueprint — see the body
   component's `OnBox3DContactBegin` / `OnBox3DContactEnd` above.)
-- **Joints** — none exposed.
+- **Joints** — authored via components, not graph nodes. The revolute joint's
+  angle limits (`bEnableLimit`, `LowerAngle`, `UpperAngle`) are `BlueprintReadOnly`
+  (set in the Details panel), and its live angle *is* readable from Blueprint via
+  the `BlueprintCallable` `GetCurrentAngleDegrees` (see [Joints](#joints)). Other
+  joint types and a drive motor are not yet exposed.
 
 For anything unexposed, drop to C++ and call the Box3D C API via the handles from
 `GetBox3DWorldId()` / `GetBodyId()`, verifying signatures against the headers in

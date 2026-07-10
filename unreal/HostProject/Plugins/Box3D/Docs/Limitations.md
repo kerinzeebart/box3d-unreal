@@ -8,13 +8,25 @@ implemented," it means the code isn't there yet, not that it's undocumented.
 
 - **macOS only, in practice.** The plugin is built and verified on macOS with a
   universal (arm64 + x86_64) double-precision static lib.
-- **Windows (Win64) is not usable for the editor build.** Two blockers: (1) the
-  Win64 static lib has not been built here, and (2) the design links the Box3D
-  static lib into the `Box3DRuntime` module only and re-exports its `b3*` symbols
-  via default visibility — this works for Mac/Linux dylibs but **not** for
-  Windows DLLs (modular editor builds). Solving it requires building Box3D as a
-  DLL with `dllexport`. Monolithic (packaged-game) Windows builds may work before
-  that; the editor build is the case that breaks.
+- **Windows (Win64): DLL export path implemented, binary not yet built or
+  validated.** The original blocker — the design linked the Box3D static lib into
+  the `Box3DRuntime` module only and re-exported its `b3*` symbols via default
+  visibility, which works for Mac/Linux dylibs but **not** for Windows DLLs
+  (modular editor builds) — is now resolved in-tree by building Box3D as a DLL:
+    - `Box3DLibrary.Build.cs` has a Win64 branch that links `box3d.lib` as an
+      **import** lib, defines `BOX3D_DLL` (so the headers use
+      `__declspec(dllimport)`), delay-loads `box3d.dll`, and stages it next to the
+      plugin binaries via `RuntimeDependencies`.
+    - `Box3DRuntime.Build.cs` makes `Box3DLibrary` a **public** dependency on
+      Win64, so the import lib and `BOX3D_DLL` define propagate to the sibling
+      modules (they all bind to the one `box3d.dll` — a single copy of Box3D's
+      global state).
+    - `Box3DRuntimeModule::StartupModule` explicitly loads `box3d.dll` from the
+      plugin's `Binaries/Win64` under `PLATFORM_WINDOWS` (the Windows loader
+      searches next to the executable, not next to a plugin module).
+  **What remains:** the Win64 `box3d.dll` / `box3d.lib` have not been built on
+  this machine and no Windows editor build has been run, so the path is
+  **unvalidated pending validation on a Windows machine.**
 - **Linux** has a lib slot in `Box3DLibrary.Build.cs` but no lib is built or
   verified.
 - The library is only linked on Win64/Mac/Linux; packaging for iOS/Android/console
@@ -33,14 +45,17 @@ per-body **contact-begin / contact-end** delegates. Still missing:
   exists (contact events are now exposed).
 - Component authoring properties are still `BlueprintReadOnly` (set in the
   Details panel, not writable from graphs at runtime).
-- No overlap/sweep queries (only single-line ray casts). Joints are components,
-  not graph nodes (see [Joints](#joints) — revolute only so far).
+- No overlap/sweep queries (only single-line ray casts). Joints are **authored**
+  as components, not graph nodes — but the revolute joint's current angle is
+  readable from Blueprint via `GetCurrentAngleDegrees` (see [Joints](#joints) —
+  revolute only so far).
 
 ## Joints
 
 The Box3D C library has 7 joint types. **One is exposed so far:**
 `UBox3DRevoluteJointComponent` (hinge) on a reusable `UBox3DJointComponent` base
-(see [Usage → Joints](Usage.md#joints)). Still to do:
+(see [Usage → Joints](Usage.md#joints)). Its current hinge angle is readable from
+Blueprint via the `BlueprintCallable` `GetCurrentAngleDegrees`. Still to do:
 
 - **Revolute motor** — angle limits are done (`bEnableLimit` + Lower/Upper, with
   the handedness-of-angle sign verified by a functional test); a drive motor
@@ -121,6 +136,8 @@ The Box3D C library has 7 joint types. **One is exposed so far:**
 - Phase 2 remaining sample ports and a demo registry/picker.
 - Phase 3 tiers 2–3 (custom `UTakeRecorderSource` for instanced bodies; `.b3rec`
   importer).
-- Phase 4 polish and Windows support.
-- Marketplace/FAB readiness (copyright headers, icon, `.uplugin` metadata,
-  bundled LICENSE, third-party declaration) — this build targets in-house use.
+- Phase 4 polish. Windows support is **in progress** — the DLL export path is
+  implemented but not yet built/validated on Windows (see [Platforms](#platforms)).
+- Marketplace/Fab readiness (copyright headers, icon, `.uplugin` metadata,
+  bundled LICENSE, third-party declaration) — in progress; not all items are in
+  place yet.
