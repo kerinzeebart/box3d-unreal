@@ -47,6 +47,26 @@ public:
 	b3JointId GetJointId() const { return JointId; }
 	bool HasValidJoint() const;
 
+	/**
+	 * Set ConnectedActor at runtime and (re)create the joint against it. Destroys
+	 * any existing joint first, then runs the lazy creation path: if both bodies
+	 * are ready the joint is created immediately, otherwise creation is retried
+	 * after each step until it succeeds (e.g. the target body isn't created yet).
+	 * Safe to call while the simulation is running (invoked between steps).
+	 * Returns true if the joint now exists or is pending creation, false if it
+	 * cannot be attached (no target actor, or no Box3D world). This is how the
+	 * winch grabs a target chosen at runtime rather than at BeginPlay.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Box3D")
+	bool AttachTo(AActor* InConnectedActor);
+
+	/**
+	 * Destroy the joint and clear ConnectedActor + any pending retry so the
+	 * component can AttachTo a new target later (winch release).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Box3D")
+	void Detach();
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -68,6 +88,12 @@ protected:
 private:
 	void TryCreateJoint();
 	void HandlePostStep(UBox3DWorldSubsystem& InSubsystem, int64 StepIndex);
+	/** Destroy the joint if it exists and null the id (never mid-step). */
+	void DestroyJoint();
+	/** Register the post-step retry hook if the joint isn't formed yet. */
+	void StartRetryIfNeeded();
+	/** Resolve the world subsystem if it hasn't been cached yet. */
+	bool EnsureSubsystem();
 	static UBox3DBodyComponent* FindBody(AActor* Actor);
 
 	b3JointId JointId = b3_nullJointId;

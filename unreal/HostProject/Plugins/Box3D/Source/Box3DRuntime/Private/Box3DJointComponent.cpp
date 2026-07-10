@@ -26,8 +26,7 @@ void UBox3DJointComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	Subsystem = GetWorld() ? GetWorld()->GetSubsystem<UBox3DWorldSubsystem>() : nullptr;
-	if (!Subsystem)
+	if (!EnsureSubsystem())
 	{
 		return;
 	}
@@ -38,12 +37,9 @@ void UBox3DJointComponent::BeginPlay()
 	}
 
 	TryCreateJoint();
-	if (!HasValidJoint())
-	{
-		// A connected body may not exist yet (component BeginPlay order); retry
-		// after each step until both bodies are ready.
-		PostStepHandle = Subsystem->OnPostStep.AddUObject(this, &UBox3DJointComponent::HandlePostStep);
-	}
+	// A connected body may not exist yet (component BeginPlay order); retry after
+	// each step until both bodies are ready.
+	StartRetryIfNeeded();
 }
 
 void UBox3DJointComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -53,13 +49,69 @@ void UBox3DJointComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		Subsystem->OnPostStep.Remove(PostStepHandle);
 		PostStepHandle.Reset();
 	}
+	DestroyJoint();
+	Super::EndPlay(EndPlayReason);
+}
+
+bool UBox3DJointComponent::AttachTo(AActor* InConnectedActor)
+{
+	if (!InConnectedActor || !EnsureSubsystem())
+	{
+		return false;
+	}
+
+	// Drop any existing joint (and its pending retry) before re-targeting.
+	DestroyJoint();
+	if (Subsystem && PostStepHandle.IsValid())
+	{
+		Subsystem->OnPostStep.Remove(PostStepHandle);
+		PostStepHandle.Reset();
+	}
+
+	ConnectedActor = InConnectedActor;
+	TryCreateJoint();
+	StartRetryIfNeeded();
+
+	// Formed now, or pending until the target body appears.
+	return HasValidJoint() || PostStepHandle.IsValid();
+}
+
+void UBox3DJointComponent::Detach()
+{
+	if (Subsystem && PostStepHandle.IsValid())
+	{
+		Subsystem->OnPostStep.Remove(PostStepHandle);
+		PostStepHandle.Reset();
+	}
+	DestroyJoint();
+	ConnectedActor = nullptr;
+}
+
+bool UBox3DJointComponent::EnsureSubsystem()
+{
+	if (!Subsystem)
+	{
+		Subsystem = GetWorld() ? GetWorld()->GetSubsystem<UBox3DWorldSubsystem>() : nullptr;
+	}
+	return Subsystem != nullptr;
+}
+
+void UBox3DJointComponent::StartRetryIfNeeded()
+{
+	if (!HasValidJoint() && Subsystem && ConnectedActor && !PostStepHandle.IsValid())
+	{
+		PostStepHandle = Subsystem->OnPostStep.AddUObject(this, &UBox3DJointComponent::HandlePostStep);
+	}
+}
+
+void UBox3DJointComponent::DestroyJoint()
+{
 	if (b3Joint_IsValid(JointId))
 	{
 		checkf(!Subsystem || !Subsystem->IsStepping(), TEXT("Cannot destroy a Box3D joint during a simulation step"));
 		b3DestroyJoint(JointId, /*wakeAttached*/ true);
 	}
 	JointId = b3_nullJointId;
-	Super::EndPlay(EndPlayReason);
 }
 
 void UBox3DJointComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem, int64 StepIndex)
