@@ -2,6 +2,7 @@
 
 #include "PharaonTestArena.h"
 #include "PharaonLog.h"
+#include "PharaonShipPawn.h"
 
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
@@ -57,6 +58,27 @@ void APharaonTestArena::BeginPlay()
 		FVector(45.0, 45.0, 45.0), /*bStatic*/ false, /*Density*/ 400.0f))
 	{
 		MakeBuoyant(CrateB);
+	}
+
+	// --- The player-sailable ship, on the water zone, loaded with deck cargo ----
+	if (bSpawnShip)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			const FVector ShipCenter = Origin + FVector(2000.0, 0.0, WaterLevelZ + 100.0);
+			const FTransform ShipXf(FQuat::Identity, ShipCenter);
+			APharaonShipPawn* Ship = World->SpawnActorDeferred<APharaonShipPawn>(
+				APharaonShipPawn::StaticClass(), ShipXf);
+			if (Ship)
+			{
+				Ship->WaterLevelZ = Origin.Z + WaterLevelZ;
+				Ship->FluidDensity = FluidDensity;
+				Ship->FinishSpawning(ShipXf);
+				const int32 Lashed = Ship->SpawnDeckCargo(ShipDeckCargoCount);
+				UE_LOG(LogPharaon, Log,
+					TEXT("MONTE CRISTO OPS: PHARAON ON STATION - %d CRATES ON DECK, SAILS READY"), Lashed);
+			}
+		}
 	}
 
 	UE_LOG(LogPharaon, Log,

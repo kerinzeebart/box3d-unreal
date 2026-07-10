@@ -7,6 +7,7 @@
 #include "PharaonTestArena.generated.h"
 
 class ABox3DBodyActor;
+class APharaonShipPawn;
 class UStaticMesh;
 
 /**
@@ -35,6 +36,15 @@ public:
 	/** Fluid density for buoyancy (kg/m^3). */
 	UPROPERTY(EditAnywhere, Category = "Pharaon|Arena", meta = (ClampMin = "0"))
 	float FluidDensity = 1000.0f;
+
+	/** Spawn a player-sailable ship (APharaonShipPawn) on the water zone, loaded
+	 *  with deck cargo, so PIE has land + floating crates + ship + chopper. */
+	UPROPERTY(EditAnywhere, Category = "Pharaon|Arena")
+	bool bSpawnShip = true;
+
+	/** How many crates to lash to the ship's deck. */
+	UPROPERTY(EditAnywhere, Category = "Pharaon|Arena", meta = (ClampMin = "0"))
+	int32 ShipDeckCargoCount = 6;
 
 protected:
 	virtual void BeginPlay() override;

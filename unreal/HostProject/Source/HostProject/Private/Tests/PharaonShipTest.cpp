@@ -1,0 +1,270 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
+// Operation Pharaon ship (sail/rudder/buoyancy) tests. Same transient-ticked-
+// world pattern as PharaonFlightTest.cpp: the ship is driven by calling
+// UpdateSail()/SpawnDeckCargo() directly (EnhancedInput is never simulated).
+// Named Box3D.Pharaon.* so the existing "Automation RunTests Box3D" gate picks
+// them up. Assertions target emergent physics: real draft, force-at-height heel,
+// speed-gated steerage, and friction-coupled deck cargo — nothing is faked.
+
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "PharaonShipPawn.h"
+
+#include "Box3DBodyActor.h"
+#include "Box3DBodyComponent.h"
+#include "Box3DBodyTypes.h"
+#include "Box3DWorldSubsystem.h"
+
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
+
+static constexpr EAutomationTestFlags PharaonShipTestFlags =
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
+	EAutomationTestFlags::CommandletContext | EAutomationTestFlags::ProductFilter;
+
+namespace
+{
+	constexpr float DT = 1.0f / 60.0f;
+
+	UWorld* MakePlayWorld(const TCHAR* Name)
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, FName(Name));
+		FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+		Context.SetCurrentWorld(World);
+		World->InitializeActorsForPlay(FURL());
+		World->GetWorldSettings()->NotifyBeginPlay();
+		World->GetWorldSettings()->NotifyMatchStarted();
+		return World;
+	}
+
+	void TearDownWorld(UWorld* World)
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	}
+
+	// Spawn the ship with possession disabled; tuning applied before BeginPlay.
+	APharaonShipPawn* SpawnShip(UWorld* World, const FVector& Location, float WaterLevelZ)
+	{
+		const FTransform Transform(FQuat::Identity, Location);
+		APharaonShipPawn* Ship = World->SpawnActorDeferred<APharaonShipPawn>(
+			APharaonShipPawn::StaticClass(), Transform);
+		if (!Ship)
+		{
+			return nullptr;
+		}
+		Ship->AutoPossessPlayer = EAutoReceiveInput::Disabled;
+		Ship->WaterLevelZ = WaterLevelZ;
+		Ship->FinishSpawning(Transform);
+		return Ship;
+	}
+
+	// Step the world with the ship's fixed-step sail update, N times.
+	void StepShip(APharaonShipPawn* Ship, UBox3DWorldSubsystem* Sub, int32 Steps)
+	{
+		for (int32 i = 0; i < Steps; ++i)
+		{
+			Ship->UpdateSail(DT);
+			Sub->Tick(DT);
+		}
+	}
+}
+
+// A ship dropped on flat water settles to a sane draft (keel partly submerged,
+// deck above water) and stays upright — buoyancy geometry rights it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonShipFloatsTest, "Box3D.Pharaon.ShipFloatsUpright", PharaonShipTestFlags)
+bool FPharaonShipFloatsTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakePlayWorld(TEXT("PharaonShipFloat"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), /*WaterLevelZ*/ 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownWorld(World); return false; }
+		bOk &= TestTrue(TEXT("Body valid"), Ship->Body && Ship->Body->HasValidBody());
+
+		Ship->SetSailSetting(0.0f);
+		Ship->SetRudderInput(0.0f);
+		StepShip(Ship, Sub, 300); // 5 s to settle
+
+		const double BodyZ = Ship->GetActorLocation().Z;
+		const double Draft = double(Ship->WaterLevelZ) + double(Ship->KeelHalfExtent.Z) - BodyZ;
+		const FVector Up = Ship->GetActorUpVector();
+		const double Vz = FMath::Abs(Ship->Body->GetLinearVelocity().Z);
+
+		bOk &= TestTrue(FString::Printf(TEXT("Draft in sane band (%.1f cm)"), Draft),
+			Draft > 40.0 && Draft < 260.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Deck above water (bodyZ %.1f > waterline)"), BodyZ),
+			BodyZ + Ship->KeelHalfExtent.Z > Ship->WaterLevelZ);
+		bOk &= TestTrue(FString::Printf(TEXT("Upright (up.Z=%.3f > 0.985)"), Up.Z), Up.Z > 0.985);
+		bOk &= TestTrue(FString::Printf(TEXT("Settled vertically (|vz|=%.1f cm/s)"), Vz), Vz < 30.0);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
+// Wind on the quarter with full sheet: forward velocity builds AND the ship
+// heels toward the lee (the sail force acts above the CoM — emergent roll, no
+// scripted heel). Pointing into the wind produces near-zero drive.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonSailHeelTest, "Box3D.Pharaon.SailThrustMovesAndHeels", PharaonShipTestFlags)
+bool FPharaonSailHeelTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakePlayWorld(TEXT("PharaonSailHeel"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownWorld(World); return false; }
+		bOk &= TestTrue(TEXT("Body valid"), Ship->Body && Ship->Body->HasValidBody());
+
+		// Wind blowing toward +X and +Y (broad reach): drives +X, heels to +Y.
+		Ship->WindDirection = FVector(1.0, 0.4, 0.0);
+		Ship->SetSailSetting(0.0f);
+		StepShip(Ship, Sub, 120); // float first
+
+		Ship->SetSailSetting(1.0f);
+		StepShip(Ship, Sub, 360); // 6 s under sail
+
+		const FVector Vel = Ship->Body->GetLinearVelocity();
+		const FVector Up = Ship->GetActorUpVector();
+		bOk &= TestTrue(FString::Printf(TEXT("Forward velocity builds (vx=%.1f cm/s)"), Vel.X), Vel.X > 40.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Heels to lee (up.Y=%.3f > 0)"), Up.Y), Up.Y > 0.01);
+		bOk &= TestTrue(FString::Printf(TEXT("Did not capsize (up.Z=%.3f)"), Up.Z), Up.Z > 0.5);
+
+		// Into the wind: wind toward -X, ship still points +X -> stall.
+		APharaonShipPawn* Ship2 = SpawnShip(World, FVector(0, 3000.0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship2"), Ship2)) { TearDownWorld(World); return false; }
+		Ship2->WindDirection = FVector(-1.0, 0.0, 0.0);
+		Ship2->SetSailSetting(1.0f);
+		StepShip(Ship2, Sub, 360);
+		const FVector Vel2 = Ship2->Body->GetLinearVelocity();
+		bOk &= TestTrue(FString::Printf(TEXT("Into-the-wind near-zero drive (|vx|=%.1f cm/s)"),
+			FMath::Abs(Vel2.X)), FMath::Abs(Vel2.X) < 20.0);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
+// Rudder hard over at rest barely yaws (no steerage way); the same rudder with
+// way on produces a clearly larger yaw rate.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonRudderTest, "Box3D.Pharaon.RudderRequiresWay", PharaonShipTestFlags)
+bool FPharaonRudderTest::RunTest(const FString& Parameters)
+{
+	bool bOk = true;
+
+	// --- Rudder at rest -----------------------------------------------------
+	double RestYaw = 0.0;
+	{
+		UWorld* World = MakePlayWorld(TEXT("PharaonRudderRest"));
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem (rest)"), Sub)) { TearDownWorld(World); return false; }
+		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship (rest)"), Ship)) { TearDownWorld(World); return false; }
+		Ship->SetSailSetting(0.0f);
+		StepShip(Ship, Sub, 180); // settle
+		Ship->SetRudderInput(1.0f);
+		StepShip(Ship, Sub, 180); // 3 s hard-over
+		RestYaw = FMath::Abs(Ship->Body->GetAngularVelocity().Z);
+		TearDownWorld(World);
+	}
+
+	// --- Rudder with way on (sail astern maintains speed) -------------------
+	double WayYaw = 0.0;
+	{
+		UWorld* World = MakePlayWorld(TEXT("PharaonRudderWay"));
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem (way)"), Sub)) { TearDownWorld(World); return false; }
+		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship (way)"), Ship)) { TearDownWorld(World); return false; }
+		Ship->WindDirection = FVector(1.0, 0.0, 0.0); // pure astern: drive, no heel
+		Ship->SetSailSetting(1.0f);
+		StepShip(Ship, Sub, 180); // build way
+		const double Speed = FMath::Abs(Ship->Body->GetLinearVelocity().X);
+		bOk &= TestTrue(FString::Printf(TEXT("Made way before rudder (%.1f cm/s)"), Speed), Speed > 60.0);
+		Ship->SetRudderInput(1.0f);
+		StepShip(Ship, Sub, 180); // 3 s hard-over under way
+		WayYaw = FMath::Abs(Ship->Body->GetAngularVelocity().Z);
+		TearDownWorld(World);
+	}
+
+	bOk &= TestTrue(FString::Printf(TEXT("Negligible yaw at rest (%.4f rad/s)"), RestYaw), RestYaw < 0.02);
+	bOk &= TestTrue(FString::Printf(TEXT("Significant yaw under way (%.4f rad/s)"), WayYaw), WayYaw > 0.05);
+	bOk &= TestTrue(FString::Printf(TEXT("Steerage scales with way (%.4f >> %.4f)"), WayYaw, RestYaw),
+		WayYaw > RestYaw * 4.0 + 0.02);
+	return bOk;
+}
+
+// Crates lashed to the deck ride the ship as it sails straight: friction carries
+// them, so they stay on the deck (above the keel top) and over the hull
+// footprint rather than being left behind. THE emergent-physics assertion.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonDeckCargoTest, "Box3D.Pharaon.DeckCargoRidesShip", PharaonShipTestFlags)
+bool FPharaonDeckCargoTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakePlayWorld(TEXT("PharaonDeckCargo"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownWorld(World); return false; }
+		Ship->WindDirection = FVector(1.0, 0.0, 0.0); // straight downwind, no heel
+		Ship->SetSailSetting(0.0f);
+		StepShip(Ship, Sub, 150); // settle the hull
+
+		const int32 Wanted = 4;
+		const int32 Got = Ship->SpawnDeckCargo(Wanted);
+		bOk &= TestEqual(TEXT("Spawned 4 crates"), Got, Wanted);
+
+		// Let the crates settle onto the deck.
+		StepShip(Ship, Sub, 120);
+
+		// Collect the crate actors (ABox3DBodyActor spawned by the ship).
+		TArray<ABox3DBodyActor*> Crates;
+		for (TActorIterator<ABox3DBodyActor> It(World); It; ++It)
+		{
+			Crates.Add(*It);
+		}
+		bOk &= TestTrue(FString::Printf(TEXT("Found >= 4 crate actors (%d)"), Crates.Num()), Crates.Num() >= Wanted);
+
+		// Sail straight for 3 s: friction must carry the crates with the ship.
+		Ship->SetSailSetting(1.0f);
+		StepShip(Ship, Sub, 180);
+
+		const FTransform ShipXf = Ship->GetActorTransform();
+		const double HalfL = Ship->KeelHalfExtent.X + Ship->CrateHalfExtent.X + 50.0;
+		const double HalfB = Ship->KeelHalfExtent.Y + Ship->CrateHalfExtent.Y + 50.0;
+		int32 Riding = 0;
+		for (ABox3DBodyActor* Crate : Crates)
+		{
+			if (!Crate) { continue; }
+			const FVector Local = ShipXf.InverseTransformPosition(Crate->GetActorLocation());
+			const bool bOnDeck = Local.Z > Ship->KeelHalfExtent.Z * 0.5; // above deck-ish, not overboard
+			const bool bOverHull = FMath::Abs(Local.X) < HalfL && FMath::Abs(Local.Y) < HalfB;
+			if (bOnDeck && bOverHull)
+			{
+				++Riding;
+			}
+			else
+			{
+				AddInfo(FString::Printf(TEXT("Crate off station: local=(%.0f, %.0f, %.0f)"), Local.X, Local.Y, Local.Z));
+			}
+		}
+		bOk &= TestTrue(FString::Printf(TEXT("All crates ride the moving deck (%d/%d)"), Riding, Crates.Num()),
+			Riding == Crates.Num() && Riding >= Wanted);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS
