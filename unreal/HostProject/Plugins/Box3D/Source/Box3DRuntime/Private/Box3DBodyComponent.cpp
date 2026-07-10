@@ -316,6 +316,13 @@ void UBox3DBodyComponent::AddForce(FVector Force, bool bWake)
 	b3Body_ApplyForceToCenter(BodyId, Box3DMath::ToB3Vector(Force), bWake);
 }
 
+void UBox3DBodyComponent::AddForceAtLocation(FVector Force, FVector Location, bool bWake)
+{
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+	b3Body_ApplyForce(BodyId, Box3DMath::ToB3Vector(Force), Box3DMath::ToB3Pos(Location), bWake);
+}
+
 void UBox3DBodyComponent::AddTorque(FVector Torque, bool bWake)
 {
 	if (!HasValidBody()) { return; }

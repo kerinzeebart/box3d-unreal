@@ -103,6 +103,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
 	void AddForce(FVector Force, bool bWake = true);
 
+	/** Apply a force (kg*cm/s^2) at a world-space point; off-center imparts a
+	 *  torque. Acts over the next step (steady forces integrate better than
+	 *  impulses under the sub-stepping solver). */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void AddForceAtLocation(FVector Force, FVector Location, bool bWake = true);
+
 	/** Apply a torque (kg*cm^2/s^2, UE axes) about the center; acts over the next step. */
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
 	void AddTorque(FVector Torque, bool bWake = true);

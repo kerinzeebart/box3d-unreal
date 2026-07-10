@@ -48,6 +48,11 @@ struct FBox3DHitResult
 	TObjectPtr<USceneComponent> HitComponent = nullptr;
 };
 
+/** Broadcast immediately before every fixed simulation step (bIsStepping is
+ *  still false, so listeners may call world/body APIs — e.g. apply forces).
+ *  StepIndex is the count of steps already completed; GetSimTimeSeconds()
+ *  returns the deterministic sim clock at the start of the step to come. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FBox3DPreStepDelegate, UBox3DWorldSubsystem&, int64 /*StepIndex*/);
 /** Broadcast after every fixed simulation step (events already dispatched). */
 DECLARE_MULTICAST_DELEGATE_TwoParams(FBox3DPostStepDelegate, UBox3DWorldSubsystem&, int64 /*StepIndex*/);
 /** Broadcast once per engine frame after stepping; Alpha in [0,1) interpolates prev->curr fixed-step poses. */
@@ -87,6 +92,17 @@ public:
 	int64 GetStepCount() const { return StepCount; }
 	float GetFixedTimeStep() const { return FixedTimeStep; }
 
+	/**
+	 * Accumulated simulation time in seconds, advanced by exactly one fixed
+	 * timestep per completed step (NOT engine/world time). This is the
+	 * deterministic sim clock: two worlds stepped the same number of times
+	 * report the same value regardless of frame pacing. Use it — not
+	 * GetWorld()->GetTimeSeconds() — for anything that must replay identically
+	 * (e.g. buoyancy wave phase).
+	 */
+	double GetSimTimeSeconds() const { return SimTimeSeconds; }
+
+	FBox3DPreStepDelegate OnPreStep;
 	FBox3DPostStepDelegate OnPostStep;
 	FBox3DSyncRenderDelegate OnSyncRender;
 	FBox3DContactEventsDelegate OnContactEvents;
@@ -140,5 +156,6 @@ private:
 	bool bIsStepping = false;
 	float Accumulator = 0.0f;
 	int64 StepCount = 0;
+	double SimTimeSeconds = 0.0;
 	int64 TotalMoveEvents = 0;
 };

@@ -29,6 +29,11 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "Box3DWater",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "Box3DEditor",
 			"Type": "Editor",
 			"LoadingPhase": "Default"

@@ -123,11 +123,18 @@ void UBox3DWorldSubsystem::StepOnce()
 		b3Body_SetTargetTransform(MouseBodyId, { MouseTargetB3, b3Quat_identity }, FixedTimeStep, true);
 	}
 
+	// Pre-step hook: fires while bIsStepping is false so listeners (e.g. the
+	// buoyancy component) may read body poses and apply forces for the step
+	// about to run. SimTimeSeconds is the deterministic clock at this step's
+	// start; it is advanced only after the step completes.
+	OnPreStep.Broadcast(*this, StepCount);
+
 	bIsStepping = true;
 	b3World_Step(WorldId, FixedTimeStep, SubStepCount);
 	bIsStepping = false;
 
 	++StepCount;
+	SimTimeSeconds += FixedTimeStep;
 
 	DispatchBodyEvents();
 
