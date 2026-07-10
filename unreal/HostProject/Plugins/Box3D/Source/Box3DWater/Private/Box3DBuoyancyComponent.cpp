@@ -6,7 +6,18 @@
 #include "Box3DRuntimeLog.h"
 #include "Box3DWorldSubsystem.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Actor.h"
+#include "WaterBodyActor.h"
+#include "WaterBodyComponent.h"
+#include "WaterWaves.h"
+
+// Deep-water depth (cm) passed to UWaterBodyComponent::GetWaveHeightAtPosition.
+// The water body attenuates wave height toward shore by depth; a large value
+// yields the full, unattenuated open-water surface (what the ocean shader draws
+// away from the shoreline). Constant so the height stays a pure, deterministic
+// function of (world XY, sim time).
+static constexpr float Box3DWaterBodyQueryDepthCm = 1.0e5f;
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
@@ -63,6 +74,33 @@ double UBox3DBuoyancyComponent::GetWaterSurfaceZ(FVector WorldLocation, float Si
 	const double Y = WorldLocation.Y;
 	const double T = SimTimeSeconds;
 
+	// WaterBody mode: sample the bound water body's own rendered surface. The
+	// base plane height is the water body component's world Z (WaterLevelZ is
+	// ignored); waves add the Gerstner perturbation the engine draws, evaluated
+	// at the deterministic sim time so replays match exactly.
+	if (bWaterBodyModeActive && ResolvedWaterBody)
+	{
+		const double BaseZ = ResolvedWaterBody->GetComponentLocation().Z;
+		// UWaterBodyComponent::GetWaveHeightAtPosition is protected; call the same
+		// public wave-evaluation path it delegates to (GetWaterWaves()->...). This
+		// is the render-matching Gerstner evaluation (bBlendLWCTiles), and unlike
+		// the solver-safe path it honours waves on Custom (Transition) bodies too.
+		// HasWaves() guarantees GetWaterWaves() is non-null here.
+		if (ResolvedWaterBody->HasWaves())
+		{
+			if (UWaterWavesBase* WavesBase = ResolvedWaterBody->GetWaterWaves())
+			{
+				const FVector QueryPos(X, Y, BaseZ);
+				FVector OutNormal = FVector::UpVector;
+				const double WaveZ = WavesBase->GetWaveHeightAtPosition(
+					QueryPos, Box3DWaterBodyQueryDepthCm, SimTimeSeconds, OutNormal);
+				return BaseZ + WaveZ;
+			}
+		}
+		// Flat water body (no waves asset): its surface is just the base plane.
+		return BaseZ;
+	}
+
 	if (Waves.Num() == 0)
 	{
 		return WaterLevelZ;
@@ -110,6 +148,66 @@ double UBox3DBuoyancyComponent::GetWaterSurfaceZ(FVector WorldLocation, float Si
 	return Z;
 }
 
+void UBox3DBuoyancyComponent::ResolveWaterSurfaceMode()
+{
+	if (bWaterSurfaceModeResolved)
+	{
+		return;
+	}
+	bWaterSurfaceModeResolved = true;
+	bWaterBodyModeActive = false;
+	ResolvedWaterBody = nullptr;
+
+	if (SurfaceMode != EBox3DWaterSurfaceMode::WaterBody)
+	{
+		return; // AnalyticWaves: nothing to bind.
+	}
+
+	// Resolve the target actor: explicit soft ptr wins; otherwise auto-find the
+	// first AWaterBody-derived actor in the world.
+	AActor* Actor = WaterBodyActor.Get();
+	if (!Actor && !WaterBodyActor.IsNull())
+	{
+		Actor = WaterBodyActor.LoadSynchronous();
+	}
+	bool bAutoFound = false;
+	if (!Actor)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			TActorIterator<AWaterBody> It(World);
+			if (It)
+			{
+				Actor = *It;
+				bAutoFound = true;
+			}
+		}
+	}
+
+	AWaterBody* WaterBody = Cast<AWaterBody>(Actor);
+	UWaterBodyComponent* Comp = WaterBody ? WaterBody->GetWaterBodyComponent() : nullptr;
+	if (!Comp)
+	{
+		if (!bWaterBodyFallbackWarned)
+		{
+			bWaterBodyFallbackWarned = true;
+			UE_LOG(LogBox3D, Warning,
+				TEXT("Box3DBuoyancy on %s: WaterBody mode but no AWaterBody water body could be resolved%s; falling back to AnalyticWaves (WaterLevelZ / Waves)."),
+				*GetNameSafe(GetOwner()),
+				WaterBodyActor.IsNull() ? TEXT(" (auto-find found none)") : TEXT(" (WaterBodyActor invalid)"));
+		}
+		return;
+	}
+
+	ResolvedWaterBody = Comp;
+	bWaterBodyModeActive = true;
+	UE_LOG(LogBox3D, Log,
+		TEXT("Box3DBuoyancy on %s: WaterBody mode bound to %s%s. WaterLevelZ ignored; base surface Z from the water body component (%.1f cm), waves=%s."),
+		*GetNameSafe(GetOwner()), *GetNameSafe(WaterBody),
+		bAutoFound ? TEXT(" (auto-found first water body)") : TEXT(""),
+		Comp->GetComponentLocation().Z, Comp->HasWaves() ? TEXT("yes") : TEXT("flat (no waves asset)"));
+}
+
 bool UBox3DBuoyancyComponent::EnsureInitialized()
 {
 	if (bInitialized)
@@ -122,6 +220,8 @@ bool UBox3DBuoyancyComponent::EnsureInitialized()
 	}
 
 	bInitialized = true;
+
+	ResolveWaterSurfaceMode();
 
 	const b3WorldId WorldId = Subsystem->GetBox3DWorldId();
 	if (const UWorld* World = GetWorld())

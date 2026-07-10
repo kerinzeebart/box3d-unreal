@@ -20,7 +20,11 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/WorldSettings.h"
+#include "GerstnerWaterWaves.h"
 #include "HAL/IConsoleManager.h"
+#include "WaterBodyComponent.h"
+#include "WaterBodyCustomActor.h"
+#include "WaterWaves.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
@@ -94,6 +98,49 @@ namespace Box3DWaterTestUtil
 		Shape->AttachToComponent(Bod, FAttachmentTransformRules::KeepRelativeTransform);
 		Shape->RegisterComponent();
 		return Bod;
+	}
+
+	// Query depth passed to the water body; MUST match Box3DWaterBodyQueryDepthCm
+	// in Box3DBuoyancyComponent.cpp so the reference surface equals what the
+	// component samples.
+	static constexpr float WaterBodyQueryDepthCm = 1.0e5f;
+
+	// Spawn a WaterBodyCustom with two deterministic Gerstner waves and a base
+	// plane at BaseZ (cm). Returns the actor; OutComp is its water body component
+	// (guaranteed HasWaves()). Custom (Transition) bodies support waves and spawn
+	// without needing a WaterZone, reproducing the reported "ship hovers over
+	// WaterBodyCustom" scenario directly.
+	static AWaterBodyCustom* SpawnWavyWaterBody(UWorld* World, double BaseZ, UWaterBodyComponent*& OutComp)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AWaterBodyCustom* WaterBody = World->SpawnActor<AWaterBodyCustom>(
+			FVector(0, 0, BaseZ), FRotator::ZeroRotator, Params);
+		if (!WaterBody)
+		{
+			OutComp = nullptr;
+			return nullptr;
+		}
+
+		UGerstnerWaterWaves* Waves = NewObject<UGerstnerWaterWaves>(WaterBody);
+		UGerstnerWaterWaveGeneratorSimple* Gen = NewObject<UGerstnerWaterWaveGeneratorSimple>(Waves);
+		Gen->NumWaves = 2;
+		Gen->Seed = 1234;
+		Gen->Randomness = 0.0f;
+		Gen->MinWavelength = 1500.0f;
+		Gen->MaxWavelength = 3000.0f;
+		Gen->MinAmplitude = 20.0f;
+		Gen->MaxAmplitude = 25.0f;
+		Gen->WindAngleDeg = 0.0f;
+		Gen->DirectionAngularSpreadDeg = 30.0f;
+		Gen->SmallWaveSteepness = 0.1f;
+		Gen->LargeWaveSteepness = 0.1f;
+		Waves->GerstnerWaveGenerator = Gen;
+		Waves->RecomputeWaves(/*bAllowBPScript=*/false);
+		WaterBody->SetWaterWaves(Waves);
+
+		OutComp = WaterBody->GetWaterBodyComponent();
+		return WaterBody;
 	}
 }
 
@@ -304,6 +351,170 @@ bool FBox3DAddForceAtLocationTest::RunTest(const FString& Parameters)
 		const FVector AngVel = Body->GetAngularVelocity();
 		bOk &= TestTrue(FString::Printf(TEXT("Linear velocity +X (%.1f > 0)"), LinVel.X), LinVel.X > 10.0);
 		bOk &= TestTrue(FString::Printf(TEXT("Angular velocity +Y (%.3f > 0)"), AngVel.Y), AngVel.Y > 0.01);
+	}
+	DestroyWorld(World);
+	return bOk;
+}
+
+// WaterBody mode with no water body in the world must warn once and then behave
+// exactly like flat AnalyticWaves: a relative-density-0.5 cube settles at the
+// flat WaterLevelZ. Proves the graceful fallback path.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DWaterBodyFallbackTest, "Box3D.Water.WaterBodyModeFallsBackWhenUnbound", Box3DWaterTestFlags)
+bool FBox3DWaterBodyFallbackTest::RunTest(const FString& Parameters)
+{
+	using namespace Box3DWaterTestUtil;
+	UWorld* World = MakeWorld(TEXT("Box3DWaterFallback"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem)) { DestroyWorld(World); return false; }
+
+		UBox3DBodyComponent* Body = nullptr;
+		UBox3DBuoyancyComponent* Buoy = SpawnBuoyantBox(
+			World, FVector(50, 50, 50), /*Density*/ 500.0f, FVector(0, 0, 40), Body);
+		Buoy->FluidDensity = 1000.0f;
+		Buoy->LinearDragCoefficient = 5000.0f;
+		Buoy->AngularDragCoefficient = 3000.0f;
+		Buoy->WaterLevelZ = 25.0f; // non-zero: fallback must rest here, not at 0.
+		Buoy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody; // but no water body exists.
+
+		// The fallback path logs a one-time warning; expect it so the automation
+		// framework does not flag the warning as an unexpected message.
+		AddExpectedError(TEXT("falling back to AnalyticWaves"),
+			EAutomationExpectedErrorFlags::Contains, 0);
+
+		double MinZ = TNumericLimits<double>::Max();
+		double MaxZ = -TNumericLimits<double>::Max();
+		for (int32 i = 0; i < 900; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+			const double Z = Body->GetComponentLocation().Z;
+			MinZ = FMath::Min(MinZ, Z);
+			MaxZ = FMath::Max(MaxZ, Z);
+		}
+		const double FinalZ = Body->GetComponentLocation().Z;
+
+		// GetWaterSurfaceZ must report flat WaterLevelZ everywhere (no water body).
+		const double Surf = Buoy->GetWaterSurfaceZ(FVector(300, -200, 0), 3.0f);
+		bOk &= TestTrue(FString::Printf(TEXT("Surface flat at WaterLevelZ (%.2f == 25)"), Surf),
+			FMath::Abs(Surf - 25.0) < 1e-3);
+		bOk &= TestTrue(FString::Printf(TEXT("Settles at WaterLevelZ (Z=%.1f, expect ~25)"), FinalZ),
+			FMath::Abs(FinalZ - 25.0) < 40.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Never sank away (minZ=%.1f > -100)"), MinZ), MinZ > -100.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Never launched (maxZ=%.1f < 250)"), MaxZ), MaxZ < 250.0);
+	}
+	DestroyWorld(World);
+	return bOk;
+}
+
+// WaterBody mode must sample the water body's OWN rendered Gerstner surface (the
+// fix for "ship hovers over WaterBodyCustom"). Two checks:
+//  (1) Exactness: the component's GetWaterSurfaceZ equals the water body's own
+//      base-Z + GetWaveHeightAtPosition at the same XY / sim time, to numeric
+//      tolerance — proving physics samples exactly what the engine draws.
+//  (2) End-to-end: a floating box's settled Z tracks that surface as it rises
+//      and falls across several wave phases, positively correlated (i.e. it
+//      floats ON the waves, not hovering flat).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DWaterBodyMatchesTest, "Box3D.Water.WaterBodyModeMatchesRenderedSurface", Box3DWaterTestFlags)
+bool FBox3DWaterBodyMatchesTest::RunTest(const FString& Parameters)
+{
+	using namespace Box3DWaterTestUtil;
+	UWorld* World = MakeWorld(TEXT("Box3DWaterMatch"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem)) { DestroyWorld(World); return false; }
+
+		const double BaseZ = 0.0;
+		UWaterBodyComponent* WaterComp = nullptr;
+		AWaterBodyCustom* WaterBody = SpawnWavyWaterBody(World, BaseZ, WaterComp);
+		if (!TestNotNull(TEXT("WaterBodyCustom spawned"), WaterBody) ||
+			!TestNotNull(TEXT("WaterBodyComponent"), WaterComp))
+		{
+			DestroyWorld(World); return false;
+		}
+		if (!TestTrue(TEXT("Water body HasWaves()"), WaterComp->HasWaves()))
+		{
+			DestroyWorld(World); return false;
+		}
+
+		UBox3DBodyComponent* Body = nullptr;
+		UBox3DBuoyancyComponent* Buoy = SpawnBuoyantBox(
+			World, FVector(50, 50, 50), /*Density*/ 500.0f, FVector(0, 0, 60), Body);
+		Buoy->FluidDensity = 1000.0f;
+		Buoy->LinearDragCoefficient = 4000.0f;
+		Buoy->AngularDragCoefficient = 4000.0f;
+		Buoy->WaterLevelZ = -9999.0f; // poison: must be ignored in WaterBody mode.
+		Buoy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody;
+		Buoy->WaterBodyActor = WaterBody;
+
+		// Bind (first valid-body pre-step) and let the float settle onto the surface.
+		for (int32 i = 0; i < 600; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		// (1) Exactness of the sampler vs the water body's own surface function.
+		auto Reference = [&](const FVector& P, float T) -> double
+		{
+			FVector N = FVector::UpVector;
+			// Same public wave-evaluation path the component uses.
+			return BaseZ + WaterComp->GetWaterWaves()->GetWaveHeightAtPosition(
+				FVector(P.X, P.Y, BaseZ), WaterBodyQueryDepthCm, T, N);
+		};
+		const FVector Probes[] = { FVector(0, 0, 0), FVector(350, -220, 0), FVector(-500, 400, 0) };
+		const float ProbeTimes[] = { 0.0f, 1.3f, 2.7f };
+		double MaxExactErr = 0.0;
+		for (const FVector& P : Probes)
+		{
+			for (float T : ProbeTimes)
+			{
+				const double Got = Buoy->GetWaterSurfaceZ(P, T);
+				const double Ref = Reference(P, T);
+				MaxExactErr = FMath::Max(MaxExactErr, FMath::Abs(Got - Ref));
+			}
+		}
+		bOk &= TestTrue(FString::Printf(TEXT("Sampler exactly matches water body surface (max err %.4f cm)"), MaxExactErr),
+			MaxExactErr < 1e-2);
+
+		// The poisoned WaterLevelZ must not leak into the surface height.
+		bOk &= TestTrue(TEXT("WaterLevelZ ignored in WaterBody mode"),
+			FMath::Abs(Buoy->GetWaterSurfaceZ(FVector(0, 0, 0), 0.0f) - (-9999.0)) > 1000.0);
+
+		// (2) End-to-end tracking across several phases.
+		double SumBody = 0, SumSurf = 0, SumBB = 0, SumSS = 0, SumBS = 0;
+		double SurfMin = TNumericLimits<double>::Max(), SurfMax = -SurfMin;
+		double BodyMin = TNumericLimits<double>::Max(), BodyMax = -BodyMin;
+		double MaxTrackErr = 0.0;
+		int32 N = 0;
+		for (int32 i = 0; i < 240; ++i) // ~4 s, spanning multiple wave periods
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+			if (i % 8 != 0) { continue; }
+			const float T = float(Subsystem->GetSimTimeSeconds());
+			const FVector BodyLoc = Body->GetComponentLocation();
+			const double SurfZ = Reference(BodyLoc, T);
+			MaxTrackErr = FMath::Max(MaxTrackErr, FMath::Abs(BodyLoc.Z - SurfZ));
+			SumBody += BodyLoc.Z; SumSurf += SurfZ;
+			SumBB += BodyLoc.Z * BodyLoc.Z; SumSS += SurfZ * SurfZ; SumBS += BodyLoc.Z * SurfZ;
+			SurfMin = FMath::Min(SurfMin, SurfZ); SurfMax = FMath::Max(SurfMax, SurfZ);
+			BodyMin = FMath::Min(BodyMin, BodyLoc.Z); BodyMax = FMath::Max(BodyMax, BodyLoc.Z);
+			++N;
+		}
+		const double CovBS = SumBS - SumBody * SumSurf / N;
+		const double VarB = SumBB - SumBody * SumBody / N;
+		const double VarS = SumSS - SumSurf * SumSurf / N;
+		const double Corr = (VarB > KINDA_SMALL_NUMBER && VarS > KINDA_SMALL_NUMBER)
+			? CovBS / FMath::Sqrt(VarB * VarS) : 0.0;
+
+		bOk &= TestTrue(FString::Printf(TEXT("Water surface actually moves (range %.1f cm > 15)"), SurfMax - SurfMin),
+			(SurfMax - SurfMin) > 15.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Body rides the waves, not hovering flat (range %.1f cm > 8)"), BodyMax - BodyMin),
+			(BodyMax - BodyMin) > 8.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Body Z tracks surface (max err %.1f cm < 45)"), MaxTrackErr),
+			MaxTrackErr < 45.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Body Z positively correlated with surface (r=%.2f > 0.5)"), Corr),
+			Corr > 0.5);
 	}
 	DestroyWorld(World);
 	return bOk;

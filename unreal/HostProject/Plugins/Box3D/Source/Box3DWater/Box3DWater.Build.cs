@@ -20,5 +20,15 @@ public class Box3DWater : ModuleRules
 			"Engine",
 			"Box3DRuntime"
 		});
+
+		// WaterBody surface-binding mode (EBox3DWaterSurfaceMode::WaterBody) samples
+		// the engine Water plugin's rendered Gerstner surface directly. Only the
+		// .cpp touches Water types (the header forward-declares UWaterBodyComponent),
+		// so this is a private dependency. Unrelated to the Box3DLibrary single-copy
+		// rule — Water is a stock engine runtime module, not the Box3D static lib.
+		PrivateDependencyModuleNames.AddRange(new string[]
+		{
+			"Water"
+		});
 	}
 }

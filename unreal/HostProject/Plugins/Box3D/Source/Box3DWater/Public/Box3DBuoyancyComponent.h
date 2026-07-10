@@ -9,6 +9,24 @@
 
 class UBox3DBodyComponent;
 class UBox3DWorldSubsystem;
+class UWaterBodyComponent;
+
+/**
+ * How the buoyancy solve obtains the water surface height at a world column.
+ */
+UENUM(BlueprintType)
+enum class EBox3DWaterSurfaceMode : uint8
+{
+	/** Flat WaterLevelZ plus the component's own analytic Gerstner Waves array
+	 *  (the original, fully self-contained deterministic model). */
+	AnalyticWaves,
+	/** Sample the bound engine Water plugin water body's rendered Gerstner
+	 *  surface (UWaterBodyComponent::GetWaveHeightAtPosition) at the subsystem's
+	 *  deterministic sim time, so physics tracks exactly the surface the engine
+	 *  draws. WaterLevelZ and the analytic Waves array are ignored in this mode
+	 *  (the base surface height comes from the water body component itself). */
+	WaterBody
+};
 
 /**
  * Deterministic pontoon-model buoyancy for a Box3D rigid body. Attach to an
@@ -46,12 +64,33 @@ public:
 
 	// --- Water surface -------------------------------------------------------
 
-	/** Flat resting water height, in cm (UE world Z). */
+	/**
+	 * Where the water surface height comes from. AnalyticWaves (default) keeps
+	 * the original self-contained model; WaterBody binds to an engine Water
+	 * plugin water body and samples the exact rendered surface.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Water")
+	EBox3DWaterSurfaceMode SurfaceMode = EBox3DWaterSurfaceMode::AnalyticWaves;
+
+	/**
+	 * WaterBody mode only: the AWaterBody-derived actor to sample. If unset, the
+	 * first AWaterBody-derived actor found in the world at init is used (logged).
+	 * If no water body can be resolved, the component logs a one-time warning and
+	 * falls back to AnalyticWaves behaviour.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Water",
+		meta = (EditCondition = "SurfaceMode == EBox3DWaterSurfaceMode::WaterBody"))
+	TSoftObjectPtr<AActor> WaterBodyActor;
+
+	/** Flat resting water height, in cm (UE world Z). Ignored in WaterBody mode. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Water",
+		meta = (EditCondition = "SurfaceMode == EBox3DWaterSurfaceMode::AnalyticWaves"))
 	float WaterLevelZ = 0.0f;
 
-	/** Analytic waves summed on top of WaterLevelZ. Empty = flat water. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Water")
+	/** Analytic waves summed on top of WaterLevelZ. Empty = flat water. Ignored
+	 *  in WaterBody mode. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Water",
+		meta = (EditCondition = "SurfaceMode == EBox3DWaterSurfaceMode::AnalyticWaves"))
 	TArray<FBox3DGerstnerWave> Waves;
 
 	// --- Sampling ------------------------------------------------------------
@@ -109,6 +148,11 @@ private:
 	 *  the component is armed and non-degenerate. */
 	bool EnsureInitialized();
 
+	/** Resolve (once) the water body to bind in WaterBody mode: explicit actor,
+	 *  else first AWaterBody in the world; on failure warn once and fall back to
+	 *  AnalyticWaves. Sets ResolvedWaterBody / bWaterBodyModeActive. */
+	void ResolveWaterSurfaceMode();
+
 	/** OnPreStep listener: apply buoyant + drag forces for the step to come. */
 	void HandlePreStep(UBox3DWorldSubsystem& Subsystem, int64 StepIndex);
 
@@ -118,7 +162,21 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UBox3DWorldSubsystem> Subsystem;
 
+	/** Bound water body component in WaterBody mode (null in AnalyticWaves mode
+	 *  or after a failed bind that fell back to analytic). */
+	UPROPERTY(Transient)
+	TObjectPtr<UWaterBodyComponent> ResolvedWaterBody;
+
 	FDelegateHandle PreStepHandle;
+
+	/** True once WaterBody mode has successfully bound a water body component. */
+	bool bWaterBodyModeActive = false;
+
+	/** WaterBody-mode bind attempted (so ResolveWaterSurfaceMode runs once). */
+	bool bWaterSurfaceModeResolved = false;
+
+	/** One-shot guard for the fall-back-to-analytic warning. */
+	bool bWaterBodyFallbackWarned = false;
 
 	// Derived at first-valid-body init (body-local cm / cm^3 / cm).
 	TArray<FVector> ResolvedSamplesLocal;
