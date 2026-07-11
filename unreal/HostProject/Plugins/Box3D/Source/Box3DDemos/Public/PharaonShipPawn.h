@@ -265,15 +265,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail")
 	FVector WindDirection = FVector(1.0, 0.35, 0.0);
 
-	/** Peak sail drive force at full sheet running downwind, in Newtons. Sized so
-	 *  the ~4057 t hull reaches ~8-10 kn downwind against buoyancy linear drag:
-	 *  steady speed v = (WindStrength * (1 + SailStallOffset)) / (Nsamples *
-	 *  BuoyancyLinearDrag * submergedFraction). With 6 keel samples, drag 5e5 and
-	 *  ~0.53 submersion that drag coefficient is ~1.6e6 N*s/m, so 5.5e6 N gives
-	 *  ~8.7 kn. (A first-pass ~4e6 estimate assumed a coarser ~4-sample drag set;
-	 *  the keel-spanning 3x2 grid needed for stable pitch + roll raises it.) */
+	/** Peak sail drive force at full sheet, in Newtons. Raised from the original
+	 *  5.5e6 to 2.0e7 per the live-PIE control diagnosis: the header's first-pass
+	 *  drag estimate (~1.6e6 N*s/m -> 8.7 kn) was optimistic; the keel-spanning
+	 *  3x2 grid at BuoyancyLinearDrag 5e5 measured a much larger effective drag,
+	 *  so 5.5e6 only made ~2.5-2.9 kn in the water ("sails like a barge"). 2.0e7
+	 *  targets ~9 kn steady against that measured drag. In arcade helm this force
+	 *  drives straight along hull-forward (no point-of-sail term); in sim mode it
+	 *  is still scaled by the point-of-sail dot as before. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail", meta = (ClampMin = "0"))
-	float WindStrength = 5.5e6f;
+	float WindStrength = 2.0e7f;
 
 	/** Stall offset added to dot(wind,forward): >0 lets a beam reach still draw.
 	 *  Pointing into the wind (dot <= -offset) produces zero drive. */
@@ -283,6 +284,19 @@ public:
 	/** How fast W/S trims the sail in/out (sail-setting units per second). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail", meta = (ClampMin = "0"))
 	float SailTrimRate = 0.6f;
+
+	/** Arcade helm (Cannon-Fodder feel): mouse aims the guns, the ship sails
+	 *  around under the crosshair. When true, UpdateSail drives the hull straight
+	 *  along its own forward (XY-projected) at SailSetting * WindStrength with NO
+	 *  point-of-sail stall term (wind direction no longer gates thrust), and the
+	 *  rudder gets an authority floor (ArcadeRudderFloor) so the wheel bites even
+	 *  at low speed. The drive still goes in at MastForcePoint through the Box3D
+	 *  body, so emergent pitch/heel from the off-CoM couple survives. When false,
+	 *  behaviour is byte-for-byte the original sailing-sim (wind-directed drive +
+	 *  point-of-sail stall + pure speed-gated rudder) — the no-regression path the
+	 *  SailThrustMovesAndHeels / RudderRequiresWay tests pin. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail")
+	bool bArcadeHelm = true;
 
 	/** Body-local point the sail force is applied at (cm). Height above the deck
 	 *  is the heel lever arm: higher = more lean for the same drive. Z=2900 puts
@@ -299,9 +313,18 @@ public:
 	float RudderYawGain = 660000.0f;
 
 	/** Forward speed (cm/s) at which the rudder reaches full authority. Below
-	 *  it, authority scales down linearly — no steerage way at rest. */
+	 *  it, authority scales down linearly — no steerage way at rest. Lowered
+	 *  300 -> 150 per the control diagnosis: at the sluggish measured top speed
+	 *  the old 300 pinned the helm near ~43% authority, so a lower full-authority
+	 *  speed lets the ship answer the wheel much sooner. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "1"))
-	float RudderFullSpeedCmS = 300.0f;
+	float RudderFullSpeedCmS = 150.0f;
+
+	/** Arcade-helm rudder authority floor [0,1]: in arcade mode the speed-gated
+	 *  factor is raised to at least this, so the wheel bites even at low way (the
+	 *  Cannon-Fodder "turn on a dime" feel). Ignored when bArcadeHelm is false. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "0", ClampMax = "1"))
+	float ArcadeRudderFloor = 0.6f;
 
 	/** Absolute clamp on rudder yaw torque (UE units, kg*cm^2/s^2). Scaled up with
 	 *  RudderYawGain*Mass so it sits above the nominal full-helm torque (~2.7e12
@@ -456,6 +479,35 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Guns")
 	int32 FireBroadside(int32 Side);
 
+	/** Mouse-aim fire (Cannon-Fodder): pick the port/starboard battery whose beam
+	 *  the WorldTarget lies off (target left of hull-forward -> port, right ->
+	 *  starboard; see SelectFiringSide), then fire that side with a per-gun
+	 *  BALLISTIC elevation solve so each round splashes at the target's horizontal
+	 *  range on the water plane. Shares FireBroadside's reload/ammo/recoil
+	 *  plumbing exactly (one ammo per gun, that side's reload armed, the hull
+	 *  recoils at each gunport). Elevation is the low-arc solution for the CURRENT
+	 *  MuzzleSpeedCmS, clamped to 45 deg; if the target is past GetMaxGunRangeCm()
+	 *  the guns fire at 45 deg (max range) and this still returns true. Unlike
+	 *  FireBroadside the aimed round does NOT inherit ship velocity, so the shot
+	 *  goes where you aim regardless of the ship's way. Returns true iff >=1 round
+	 *  fired (false when that side is reloading or the magazine is dry). */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Guns")
+	bool FireAtWorldLocation(FVector WorldTarget);
+
+	/** World centroid of the muzzles on the side that FireAtWorldLocation WOULD
+	 *  fire at this target — for a controller crosshair / range UI. Pure query,
+	 *  no side effects. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Guns")
+	FVector GetAimSideMuzzleCentroid(FVector WorldTarget) const;
+
+	/** Max horizontal splash range of a round, cm, for the current MuzzleSpeedCmS
+	 *  and world gravity. From an elevated gun deck of height h above the water the
+	 *  optimal-angle range is (v/g)*sqrt(v^2 + 2 g h); with the defaults
+	 *  (v=6000 cm/s, g~980 cm/s^2, h~=GunDeckLocalZ) that is ~373 m, comfortably
+	 *  past the ~60 m skiff spawn radius. Targets beyond this are fired at 45 deg. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Guns")
+	float GetMaxGunRangeCm() const;
+
 	/** Seconds until the given side (+1 starboard, -1 port) can fire again. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Guns")
 	float GetReloadRemaining(int32 Side) const
@@ -470,9 +522,12 @@ public:
 	// --- Damage / survival (the Monte Cristo's condition) --------------------
 
 	/** Accumulated hull damage past which the ship is lost, in received-impulse
-	 *  units (kg*cm/s). Tuned so a handful of skiff rams breaches her. */
+	 *  units (kg*cm/s). Raised 1.0e7 -> 2.5e7 per the control diagnosis: a skiff
+	 *  ram books ~3e6, so the old threshold sank her in ~3.3 rams (unwinnable by
+	 *  wave 2 while you learn to aim); 2.5e7 is ~8 rams — survivable while the
+	 *  player finds the range. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "1"))
-	float HullDamageThreshold = 1.0e7f;
+	float HullDamageThreshold = 2.5e7f;
 
 	/** Running total of the impulse magnitude the hull has absorbed (kg*cm/s). */
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Pharaon|Damage")
@@ -510,6 +565,30 @@ private:
 	void BuildDefaultInput();
 	void UpdateCamera();
 	ABox3DBodyActor* SpawnCrate(const FVector& LocalCenter);
+
+	/** Shared broadside core for FireBroadside (bBallistic=false, fixed elevation,
+	 *  inherits ship velocity) and FireAtWorldLocation (bBallistic=true, per-gun
+	 *  elevation solve toward WorldTarget, no inherited velocity). Handles the
+	 *  reload gate, per-gun ammo, round spawn and Newtonian recoil identically for
+	 *  both. Returns rounds actually fired. */
+	int32 FireSalvo(int32 Side, bool bBallistic, const FVector& WorldTarget);
+	/** Pick the battery for a world target: +1 starboard, -1 port. Handedness:
+	 *  the hull's right vector is body +Y = starboard, so dot(target-here, right)
+	 *  >= 0 means the target is off the starboard beam; < 0 means it is to port
+	 *  (left of hull-forward). Purely UE-space (no Box3D conversion). */
+	int32 SelectFiringSide(const FVector& WorldTarget) const;
+	/** World-space muzzle-velocity direction (unit) for a ballistic round from
+	 *  MuzzleWorld to WorldTarget: aim horizontally at the target and add the
+	 *  low-arc elevation from SolveElevationRad. Uses world up/horizontal (the
+	 *  round is a free projectile), so hull heel does not corrupt the aim. */
+	FVector ComputeBallisticMuzzleDir(const FVector& MuzzleWorld, const FVector& WorldTarget) const;
+	/** Low-arc launch elevation (radians) so a projectile of speed v (cm/s) from
+	 *  height h (cm above the target plane) splashes at horizontal range R (cm)
+	 *  under gravity g (cm/s^2). Returns 45 deg when R is beyond max range. */
+	static double SolveElevationRad(double R, double h, double v, double g);
+	/** Gravity magnitude (cm/s^2) from the same source the subsystem/buoyancy use
+	 *  (UWorld::GetGravityZ); 980 fallback if the world is gone. */
+	double GetGravityCmS2() const;
 	/** Place (or clear) the cosmetic deck guns at the gunports. Runs from
 	 *  OnConstruction; a no-op wherever the art pack is absent. */
 	void RebuildCannonVisuals();

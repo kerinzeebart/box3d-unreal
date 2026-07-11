@@ -302,4 +302,176 @@ bool FPharaonSalvageTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// Mouse-aim (Cannon-Fodder) fire: with a target 60 m off the STARBOARD beam of an
+// anchored ship on flat water, FireAtWorldLocation picks the STARBOARD battery
+// (functional handedness assertion) and its per-gun ballistic elevation solve puts
+// at least one round's splash within 8 m of the target XY. Pure stepped sim.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonAimLandsTest, "Box3D.Pharaon.FireAtLocationLandsNearTarget", PharaonCannonTestFlags)
+bool FPharaonAimLandsTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeCannonPlayWorld(TEXT("PharaonAimLands"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownCannonWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnCannonShip(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownCannonWorld(World); return false; }
+		if (!TestNotNull(TEXT("Ship resources"), Ship->Resources.Get())) { TearDownCannonWorld(World); return false; }
+
+		// Anchor and settle to draft so the muzzle fires from a quiet, level hull.
+		Ship->SetSailSetting(0.0f);
+		Ship->SetRudderInput(0.0f);
+		for (int32 i = 0; i < 300; ++i) { Ship->UpdateSail(DT); Sub->Tick(DT); }
+
+		// Target 60 m off the STARBOARD beam (ship unrotated: forward +X, right/
+		// starboard +Y), on the water plane.
+		const FVector ShipLoc = Ship->GetActorLocation();
+		const FVector Target(ShipLoc.X, ShipLoc.Y + 6000.0, double(Ship->WaterLevelZ));
+
+		// The target sits well inside the gun's reach.
+		bOk &= TestTrue(FString::Printf(TEXT("Target within max range (%.0f < %.0f cm)"),
+			6000.0f, Ship->GetMaxGunRangeCm()), Ship->GetMaxGunRangeCm() > 6000.0f);
+
+		const int32 AmmoBefore = Ship->Resources->GetAmmo();
+		const bool bFired = Ship->FireAtWorldLocation(Target);
+		bOk &= TestTrue(TEXT("Aimed fire reported a salvo"), bFired);
+
+		// Functional handedness: the STARBOARD battery fired (reload armed), the port
+		// battery stayed ready and unfired.
+		bOk &= TestTrue(FString::Printf(TEXT("Starboard battery fired (reload=%.1f)"), Ship->GetReloadRemaining(+1)),
+			Ship->GetReloadRemaining(+1) > 0.0f);
+		bOk &= TestEqual(TEXT("Port battery still loaded (unfired)"), Ship->GetReloadRemaining(-1), 0.0f);
+		bOk &= TestEqual(TEXT("Ammo decremented by rounds fired"),
+			Ship->Resources->GetAmmo(), AmmoBefore - Ship->NumGunsPerSide);
+		bOk &= TestEqual(TEXT("One cannonball per gun"),
+			CountActors<APharaonCannonball>(World), Ship->NumGunsPerSide);
+
+		// Every round leaves to starboard (+Y) — the correct beam.
+		for (TActorIterator<APharaonCannonball> It(World); It; ++It)
+		{
+			const FVector V = It->Body->GetLinearVelocity();
+			bOk &= TestTrue(FString::Printf(TEXT("Round flies to starboard (vy=%.0f cm/s)"), V.Y), V.Y > 0.0);
+		}
+
+		// Fly the salvo; record the closest water crossing to the target XY. After a
+		// round splashes it keeps sailing outboard (away from the target), so the min
+		// over all below-water samples is the splash point.
+		double MinSplashDistXY = 1.0e18;
+		for (int32 i = 0; i < 300; ++i) // up to 5 s
+		{
+			Sub->Tick(DT);
+			for (TActorIterator<APharaonCannonball> It(World); It; ++It)
+			{
+				const FVector P = It->GetActorLocation();
+				if (P.Z <= double(Ship->WaterLevelZ))
+				{
+					MinSplashDistXY = FMath::Min(MinSplashDistXY, FVector::Dist2D(P, Target));
+				}
+			}
+		}
+		bOk &= TestTrue(FString::Printf(TEXT("A round splashed within 8 m of the target (min %.0f cm)"), MinSplashDistXY),
+			MinSplashDistXY <= 800.0);
+	}
+	TearDownCannonWorld(World);
+	return bOk;
+}
+
+// Aimed fire honours the per-side reload and the magazine exactly like a broadside:
+// a second immediate call on the same side fires nothing (still reloading) and burns
+// no ammo — only rounds actually fired are deducted.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonAimReloadTest, "Box3D.Pharaon.FireAtLocationRespectsReloadAndAmmo", PharaonCannonTestFlags)
+bool FPharaonAimReloadTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeCannonPlayWorld(TEXT("PharaonAimReload"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownCannonWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnCannonShip(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownCannonWorld(World); return false; }
+		if (!TestNotNull(TEXT("Ship resources"), Ship->Resources.Get())) { TearDownCannonWorld(World); return false; }
+
+		Ship->SetSailSetting(0.0f);
+		Ship->SetRudderInput(0.0f);
+		for (int32 i = 0; i < 300; ++i) { Ship->UpdateSail(DT); Sub->Tick(DT); }
+
+		// Target off the starboard beam so both calls hit the same (starboard) side.
+		const FVector ShipLoc = Ship->GetActorLocation();
+		const FVector Target(ShipLoc.X, ShipLoc.Y + 6000.0, double(Ship->WaterLevelZ));
+
+		const int32 AmmoStart = Ship->Resources->GetAmmo();
+		const bool bFirst = Ship->FireAtWorldLocation(Target);
+		bOk &= TestTrue(TEXT("First aimed salvo fired"), bFirst);
+		const int32 AmmoAfterFirst = Ship->Resources->GetAmmo();
+		bOk &= TestEqual(TEXT("First salvo burned one round per gun"),
+			AmmoAfterFirst, AmmoStart - Ship->NumGunsPerSide);
+
+		// Second immediate call, same side: reloading -> nothing fires, no ammo lost.
+		const bool bSecond = Ship->FireAtWorldLocation(Target);
+		bOk &= TestFalse(TEXT("Second immediate aimed salvo blocked by reload"), bSecond);
+		bOk &= TestEqual(TEXT("No ammo spent while reloading"), Ship->Resources->GetAmmo(), AmmoAfterFirst);
+		bOk &= TestEqual(TEXT("Only the first salvo's rounds are airborne"),
+			CountActors<APharaonCannonball>(World), Ship->NumGunsPerSide);
+	}
+	TearDownCannonWorld(World);
+	return bOk;
+}
+
+// Arcade helm: under full sail the ship builds real way (>= 7 kn within 60 s) driving
+// straight along her hull-forward, and full rudder then swings her head >= 30 deg
+// within 15 s — the Cannon-Fodder "sail around under the crosshair" handling.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonArcadeHelmTest, "Box3D.Pharaon.ArcadeHelmReachesSpeedAndTurns", PharaonCannonTestFlags)
+bool FPharaonArcadeHelmTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeCannonPlayWorld(TEXT("PharaonArcadeHelm"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownCannonWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnCannonShip(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownCannonWorld(World); return false; }
+		Ship->bArcadeHelm = true; // the shipped default; assert it explicitly
+
+		// Float first, no drive.
+		Ship->SetSailSetting(0.0f);
+		Ship->SetRudderInput(0.0f);
+		for (int32 i = 0; i < 120; ++i) { Ship->UpdateSail(DT); Sub->Tick(DT); }
+
+		// Full sail: reach >= 7 kn within 60 s.
+		Ship->SetSailSetting(1.0f);
+		bool bReached7 = false;
+		int32 StepsToSpeed = 0;
+		for (int32 i = 0; i < 3600 && !bReached7; ++i) // up to 60 s
+		{
+			Ship->UpdateSail(DT);
+			Sub->Tick(DT);
+			++StepsToSpeed;
+			if (Ship->GetSpeedKnots() >= 7.0f) { bReached7 = true; }
+		}
+		bOk &= TestTrue(FString::Printf(TEXT("Reached >= 7 kn under arcade sail (%.1f kn in %.1f s)"),
+			Ship->GetSpeedKnots(), StepsToSpeed * DT), bReached7);
+
+		// Full rudder: swing the head >= 30 deg within 15 s.
+		const double Yaw0 = Ship->GetActorRotation().Yaw;
+		Ship->SetRudderInput(1.0f);
+		bool bTurned = false;
+		double MaxYawDelta = 0.0;
+		for (int32 i = 0; i < 900 && !bTurned; ++i) // up to 15 s
+		{
+			Ship->UpdateSail(DT);
+			Sub->Tick(DT);
+			const double Delta = FMath::Abs(FMath::FindDeltaAngleDegrees(Yaw0, Ship->GetActorRotation().Yaw));
+			MaxYawDelta = FMath::Max(MaxYawDelta, Delta);
+			if (Delta >= 30.0) { bTurned = true; }
+		}
+		bOk &= TestTrue(FString::Printf(TEXT("Arcade rudder swung the head >= 30 deg (max %.1f deg)"), MaxYawDelta),
+			bTurned);
+	}
+	TearDownCannonWorld(World);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

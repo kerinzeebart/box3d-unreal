@@ -129,6 +129,12 @@ bool FPharaonSailHeelTest::RunTest(const FString& Parameters)
 		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownWorld(World); return false; }
 		bOk &= TestTrue(TEXT("Body valid"), Ship->Body && Ship->Body->HasValidBody());
 
+		// This test pins the sailing-SIM model (no-regression): wind-directed drive
+		// + point-of-sail stall + heel from the off-CoM couple. The shipped default
+		// is now arcade helm at WindStrength 2e7, so opt back into the sim model and
+		// its original 5.5e6 tuning to reproduce exactly today's heel behaviour.
+		Ship->bArcadeHelm = false;
+		Ship->WindStrength = 5.5e6f;
 		// Wind blowing toward +X and +Y (broad reach): drives +X, heels to +Y.
 		Ship->WindDirection = FVector(1.0, 0.4, 0.0);
 		Ship->SetSailSetting(0.0f);
@@ -146,6 +152,8 @@ bool FPharaonSailHeelTest::RunTest(const FString& Parameters)
 		// Into the wind: wind toward -X, ship still points +X -> stall.
 		APharaonShipPawn* Ship2 = SpawnShip(World, FVector(0, 3000.0, 60.0), 0.0f);
 		if (!TestNotNull(TEXT("Ship2"), Ship2)) { TearDownWorld(World); return false; }
+		Ship2->bArcadeHelm = false; // sim stall term must be active (arcade never stalls)
+		Ship2->WindStrength = 5.5e6f;
 		Ship2->WindDirection = FVector(-1.0, 0.0, 0.0);
 		Ship2->SetSailSetting(1.0f);
 		StepShip(Ship2, Sub, 360);
@@ -172,6 +180,7 @@ bool FPharaonRudderTest::RunTest(const FString& Parameters)
 		if (!TestNotNull(TEXT("Subsystem (rest)"), Sub)) { TearDownWorld(World); return false; }
 		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
 		if (!TestNotNull(TEXT("Ship (rest)"), Ship)) { TearDownWorld(World); return false; }
+		Ship->bArcadeHelm = false; // pure speed-gated rudder (no arcade authority floor)
 		Ship->SetSailSetting(0.0f);
 		StepShip(Ship, Sub, 180); // settle
 		Ship->SetRudderInput(1.0f);
@@ -188,6 +197,7 @@ bool FPharaonRudderTest::RunTest(const FString& Parameters)
 		if (!TestNotNull(TEXT("Subsystem (way)"), Sub)) { TearDownWorld(World); return false; }
 		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
 		if (!TestNotNull(TEXT("Ship (way)"), Ship)) { TearDownWorld(World); return false; }
+		Ship->bArcadeHelm = false; // pure speed-gated rudder (no arcade authority floor)
 		Ship->WindDirection = FVector(1.0, 0.0, 0.0); // pure astern: drive, no heel
 		Ship->SetSailSetting(1.0f);
 		StepShip(Ship, Sub, 180); // build way

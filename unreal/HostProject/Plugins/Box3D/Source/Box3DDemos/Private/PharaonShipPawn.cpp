@@ -340,26 +340,48 @@ void APharaonShipPawn::UpdateSail(float DeltaSeconds)
 			Mass / 1000.0f, DisplacedM3, SubmergedFrac * 100.0);
 	}
 
-	// --- Sail drive: scalar magnitude, directed along the world wind ----------
-	// Downwind (dot ~ +1) is fastest; into the wind (dot <= -offset) stalls.
+	// --- Sail drive -----------------------------------------------------------
+	// Arcade helm (default): drive straight along hull-forward at full strength,
+	// no point-of-sail term — the ship goes where she points and the mouse aims
+	// the guns (Cannon-Fodder). Sim mode: the original scalar magnitude directed
+	// along the world wind, gated by the point-of-sail dot (downwind fastest,
+	// into the wind stalls). Either way the force goes in at MastForcePoint (well
+	// above the CoM), so emergent pitch/heel from the off-CoM couple survives.
 	FVector Fwd2D = Forward; Fwd2D.Z = 0.0; Fwd2D = Fwd2D.GetSafeNormal();
-	const float PointOfSail = FMath::Max(0.0f, float(FVector::DotProduct(WindDir, Fwd2D)) + SailStallOffset);
-	const float DriveN = SailSetting * WindStrength * PointOfSail;
-	if (DriveN > 0.0f && !WindDir.IsNearlyZero())
+	FVector DriveDir;
+	float DriveN;
+	if (bArcadeHelm)
+	{
+		DriveDir = Fwd2D;
+		DriveN = SailSetting * WindStrength;
+	}
+	else
+	{
+		const float PointOfSail = FMath::Max(0.0f, float(FVector::DotProduct(WindDir, Fwd2D)) + SailStallOffset);
+		DriveDir = WindDir;
+		DriveN = SailSetting * WindStrength * PointOfSail;
+	}
+	if (DriveN > 0.0f && !DriveDir.IsNearlyZero())
 	{
 		// N -> UE force units (kg*cm/s^2): multiply by 100.
-		const FVector ForceUE = WindDir * (DriveN * 100.0f);
+		const FVector ForceUE = DriveDir * (DriveN * 100.0f);
 		const FVector MastWorld = GetActorTransform().TransformPosition(MastForcePoint);
-		// Force above the centre of mass: the cross-wind component heels the ship.
 		Body->AddForceAtLocation(ForceUE, MastWorld, true);
 	}
 
 	// --- Rudder: yaw torque about body up, gated by forward speed -------------
+	// Arcade helm raises the speed-gated authority to at least ArcadeRudderFloor
+	// so the wheel bites at low way; sim mode keeps the pure speed gate (no
+	// steerage at rest).
 	if (FMath::Abs(RudderInput) > KINDA_SMALL_NUMBER)
 	{
 		const FVector Vel = Body->GetLinearVelocity();
 		const float ForwardSpeed = FMath::Abs(float(FVector::DotProduct(Vel, Fwd2D))); // cm/s
-		const float SpeedFactor = FMath::Clamp(ForwardSpeed / FMath::Max(RudderFullSpeedCmS, 1.0f), 0.0f, 1.0f);
+		float SpeedFactor = FMath::Clamp(ForwardSpeed / FMath::Max(RudderFullSpeedCmS, 1.0f), 0.0f, 1.0f);
+		if (bArcadeHelm)
+		{
+			SpeedFactor = FMath::Max(SpeedFactor, FMath::Clamp(ArcadeRudderFloor, 0.0f, 1.0f));
+		}
 		float YawTorque = RudderInput * RudderYawGain * Mass * SpeedFactor;
 		YawTorque = FMath::Clamp(YawTorque, -MaxRudderTorque, MaxRudderTorque);
 		Body->AddTorque(GetActorUpVector() * YawTorque, true);
@@ -451,7 +473,78 @@ FVector APharaonShipPawn::GetGunportLocal(int32 GunIndex, int32 Side) const
 	return FVector(Fx * Span, Y, GunDeckLocalZ);
 }
 
-int32 APharaonShipPawn::FireBroadside(int32 Side)
+double APharaonShipPawn::GetGravityCmS2() const
+{
+	// Same source the subsystem seeds the world gravity from, and the buoyancy
+	// component reads — never a hardcoded 980 (only the world-gone fallback).
+	const UWorld* World = GetWorld();
+	const double G = World ? double(FMath::Abs(World->GetGravityZ())) : 980.0;
+	return G > 1.0 ? G : 980.0;
+}
+
+double APharaonShipPawn::SolveElevationRad(double R, double h, double v, double g)
+{
+	// A round leaves the muzzle at speed v from height h above the (flat) water,
+	// and we want it to splash at horizontal range R. In the vertical plane of
+	// fire, with u = tan(theta):
+	//   0 = h + R*u - (g R^2 / 2 v^2)(1 + u^2)
+	//   => k u^2 - R u + (k - h) = 0,   k = g R^2 / (2 v^2)
+	// Low arc is the smaller root u = (R - sqrt(R^2 - 4 k (k - h))) / (2 k).
+	// h = 0 collapses to the classic R = v^2 sin(2 theta)/g. If the discriminant
+	// is negative the target is past max range -> fire for max range at 45 deg.
+	const double MaxElev = PI * 0.25; // 45 deg clamp
+	if (v <= KINDA_SMALL_NUMBER || g <= KINDA_SMALL_NUMBER || R <= 1.0)
+	{
+		return 0.0;
+	}
+	const double k = (g * R * R) / (2.0 * v * v);
+	if (k <= KINDA_SMALL_NUMBER)
+	{
+		return 0.0;
+	}
+	const double Disc = R * R - 4.0 * k * (k - h);
+	if (Disc < 0.0)
+	{
+		return MaxElev; // out of range: max-range shot
+	}
+	const double U = (R - FMath::Sqrt(Disc)) / (2.0 * k);
+	const double Theta = FMath::Atan(U);
+	return FMath::Clamp(Theta, -MaxElev, MaxElev);
+}
+
+int32 APharaonShipPawn::SelectFiringSide(const FVector& WorldTarget) const
+{
+	// Handedness: the hull's right vector is body +Y = starboard. A target with a
+	// non-negative projection on the right vector lies off the starboard beam
+	// (fire starboard, +1); a negative projection is to port / left of forward
+	// (fire port, -1). All UE-space — no Box3D conversion crosses here.
+	FVector ToTarget = WorldTarget - GetActorLocation();
+	ToTarget.Z = 0.0;
+	FVector Right = GetActorRightVector();
+	Right.Z = 0.0;
+	Right = Right.GetSafeNormal();
+	return (FVector::DotProduct(ToTarget, Right) >= 0.0) ? 1 : -1;
+}
+
+FVector APharaonShipPawn::ComputeBallisticMuzzleDir(const FVector& MuzzleWorld, const FVector& WorldTarget) const
+{
+	FVector Horiz = WorldTarget - MuzzleWorld;
+	Horiz.Z = 0.0;
+	const double R = Horiz.Size();
+	if (R < 1.0)
+	{
+		// Degenerate (target on the muzzle): fire flat along the world horizontal
+		// bearing to the target if any, else keep it simple and fire level +X.
+		return FVector(1.0, 0.0, 0.0);
+	}
+	const FVector HorizDir = Horiz / R;
+	const double H = double(MuzzleWorld.Z) - double(WaterLevelZ); // muzzle height above water
+	const double Theta = SolveElevationRad(R, H, double(MuzzleSpeedCmS), GetGravityCmS2());
+	// World up/horizontal: the shell is a free projectile, so heel must not skew it.
+	return (HorizDir * FMath::Cos(Theta) + FVector(0.0, 0.0, 1.0) * FMath::Sin(Theta)).GetSafeNormal();
+}
+
+int32 APharaonShipPawn::FireSalvo(int32 Side, bool bBallistic, const FVector& WorldTarget)
 {
 	Side = (Side >= 0) ? 1 : -1;
 	UWorld* World = GetWorld();
@@ -466,12 +559,13 @@ int32 APharaonShipPawn::FireBroadside(int32 Side)
 	}
 
 	const FTransform BodyXf = GetActorTransform();
-	// Muzzle line in body space: outboard along ±Y, elevated a few degrees. With
-	// the ship heeled the whole battery heels with her — aim by sailing.
-	const float ElevRad = FMath::DegreesToRadians(MuzzleElevationDegrees);
-	const FVector MuzzleDirLocal(0.0, double(Side) * FMath::Cos(ElevRad), FMath::Sin(ElevRad));
-	const FVector MuzzleDir = BodyXf.TransformVectorNoScale(MuzzleDirLocal);
 	const FVector ShipVel = Body->GetLinearVelocity();
+	// Fixed-elevation muzzle line in body space (sim mode): outboard along ±Y,
+	// elevated a few degrees. With the ship heeled the whole battery heels with
+	// her — aim by sailing. The ballistic path replaces this per-gun.
+	const float ElevRad = FMath::DegreesToRadians(MuzzleElevationDegrees);
+	const FVector FixedDir =
+		BodyXf.TransformVectorNoScale(FVector(0.0, double(Side) * FMath::Cos(ElevRad), FMath::Sin(ElevRad)));
 
 	int32 Fired = 0;
 	for (int32 g = 0; g < NumGunsPerSide; ++g)
@@ -482,6 +576,10 @@ int32 APharaonShipPawn::FireBroadside(int32 Side)
 		}
 
 		const FVector MuzzleWorld = BodyXf.TransformPosition(GetGunportLocal(g, Side));
+		// Ballistic: solve each gun's elevation for the target's range; sim: fixed.
+		const FVector MuzzleDir =
+			bBallistic ? ComputeBallisticMuzzleDir(MuzzleWorld, WorldTarget) : FixedDir;
+
 		const FTransform BallXf(FQuat::Identity, MuzzleWorld);
 		APharaonCannonball* Ball =
 			World->SpawnActorDeferred<APharaonCannonball>(APharaonCannonball::StaticClass(), BallXf);
@@ -492,8 +590,11 @@ int32 APharaonShipPawn::FireBroadside(int32 Side)
 		Ball->Radius = CannonBallRadius;
 		Ball->Density = CannonBallDensity;
 		Ball->WaterLevelZ = WaterLevelZ;
-		// The round leaves at muzzle speed relative to the SHIP: inherit her way.
-		Ball->Body->InitialLinearVelocity = MuzzleDir * MuzzleSpeedCmS + ShipVel;
+		// Sim broadside leaves at muzzle speed relative to the SHIP (inherit her
+		// way). Aimed fire launches from the muzzle at rest so the ballistic
+		// solution lands where the player aimed regardless of the ship's motion.
+		Ball->Body->InitialLinearVelocity =
+			MuzzleDir * MuzzleSpeedCmS + (bBallistic ? FVector::ZeroVector : ShipVel);
 		Ball->FinishSpawning(BallXf);
 
 		// Newton's third law, uncheated: the hull absorbs the round's launch
@@ -511,6 +612,42 @@ int32 APharaonShipPawn::FireBroadside(int32 Side)
 			Side > 0 ? TEXT("STARBOARD") : TEXT("PORT"), Fired, Resources ? Resources->GetAmmo() : 0);
 	}
 	return Fired;
+}
+
+int32 APharaonShipPawn::FireBroadside(int32 Side)
+{
+	return FireSalvo(Side, /*bBallistic*/ false, FVector::ZeroVector);
+}
+
+bool APharaonShipPawn::FireAtWorldLocation(FVector WorldTarget)
+{
+	const int32 Side = SelectFiringSide(WorldTarget);
+	return FireSalvo(Side, /*bBallistic*/ true, WorldTarget) > 0;
+}
+
+FVector APharaonShipPawn::GetAimSideMuzzleCentroid(FVector WorldTarget) const
+{
+	const int32 Side = SelectFiringSide(WorldTarget);
+	const FTransform BodyXf = GetActorTransform();
+	const int32 N = FMath::Max(NumGunsPerSide, 1);
+	FVector Sum = FVector::ZeroVector;
+	for (int32 g = 0; g < N; ++g)
+	{
+		Sum += BodyXf.TransformPosition(GetGunportLocal(g, Side));
+	}
+	return Sum / double(N);
+}
+
+float APharaonShipPawn::GetMaxGunRangeCm() const
+{
+	// Optimal-angle range from the elevated gun deck: (v/g) * sqrt(v^2 + 2 g h),
+	// h ~= the gun-deck height above water (the hull floats near body origin, so
+	// the muzzle sits ~GunDeckLocalZ above the waterline). Collapses to v^2/g for
+	// a deck at the waterline.
+	const double V = double(MuzzleSpeedCmS);
+	const double G = GetGravityCmS2();
+	const double H = FMath::Max(0.0, double(GunDeckLocalZ) - double(WaterLevelZ) + double(GetActorLocation().Z));
+	return float((V / G) * FMath::Sqrt(V * V + 2.0 * G * H));
 }
 
 void APharaonShipPawn::RebuildCannonVisuals()
