@@ -148,6 +148,12 @@ public:
 	 */
 	TFunction<float(int32 SampleIndex, const FVector& SampleLocal)> SampleVolumeScale;
 
+	/** Body-local sample points (cm) actually in use. Empty until the component
+	 *  has initialised (first pre-step with a valid body). Read-only: the
+	 *  flooding component uses this to warn when a compartment contains no
+	 *  sample (its fill could then never remove any displaced volume). */
+	const TArray<FVector>& GetResolvedSamplesLocal() const { return ResolvedSamplesLocal; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

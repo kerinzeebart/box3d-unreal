@@ -163,4 +163,6 @@ private:
 	bool bInitialized = false;
 	bool bDegenerate = false;
 	bool bSinking = false;
+	/** One-shot sample/compartment coverage warning latch (see HandlePreStep). */
+	bool bCoverageChecked = false;
 };

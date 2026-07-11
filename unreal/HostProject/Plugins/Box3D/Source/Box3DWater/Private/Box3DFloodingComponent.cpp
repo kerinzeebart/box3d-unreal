@@ -175,19 +175,14 @@ bool UBox3DFloodingComponent::EnsureInitialized()
 		}
 	}
 
-	// Box3D local AABB -> UE cm. The Y axis is mirrored, so the raw lower/upper
-	// bounds swap in Y; take min/max after the scale to keep BoundsMin the true
-	// lower-left corner in UE space.
-	const double LoXUE = Aabb.lowerBound.x * Box3DMath::MetersToUE;
-	const double HiXUE = Aabb.upperBound.x * Box3DMath::MetersToUE;
-	const double LoYUE = -Aabb.upperBound.y * Box3DMath::MetersToUE;
-	const double HiYUE = -Aabb.lowerBound.y * Box3DMath::MetersToUE;
-	const double LoZUE = Aabb.lowerBound.z * Box3DMath::MetersToUE;
-	const double HiZUE = Aabb.upperBound.z * Box3DMath::MetersToUE;
-
-	BoundsMinCm = FVector(FMath::Min(LoXUE, HiXUE), FMath::Min(LoYUE, HiYUE), FMath::Min(LoZUE, HiZUE));
-	const FVector BoundsMax(FMath::Max(LoXUE, HiXUE), FMath::Max(LoYUE, HiYUE), FMath::Max(LoZUE, HiZUE));
-	BoundsSizeCm = BoundsMax - BoundsMinCm;
+	// Box3D local AABB -> UE cm through Box3DMath (the only place conversion may
+	// live). The Y mirror swaps which converted corner is "lower" in Y, so take
+	// the component-wise min/max of the two corners to keep BoundsMin the true
+	// lower corner in UE space.
+	const FVector CornerA = Box3DMath::ToUEVector(Aabb.lowerBound);
+	const FVector CornerB = Box3DMath::ToUEVector(Aabb.upperBound);
+	BoundsMinCm = CornerA.ComponentMin(CornerB);
+	BoundsSizeCm = CornerA.ComponentMax(CornerB) - BoundsMinCm;
 
 	const double HullVolumeCm3 = double(BoundsSizeCm.X) * double(BoundsSizeCm.Y) * double(BoundsSizeCm.Z);
 	const int32 NComp = NumCompartments();
@@ -252,6 +247,44 @@ void UBox3DFloodingComponent::HandlePreStep(UBox3DWorldSubsystem& InSubsystem, i
 	if (NComp == 0)
 	{
 		return;
+	}
+
+	// One-shot coverage check (once the buoyancy component has resolved its
+	// samples, which happens lazily on its own first pre-step): a compartment
+	// containing NO buoyancy sample can fill but never removes displaced volume,
+	// so the hull will not settle when it floods — silent with both components'
+	// defaults (2x2 corner samples vs 3x2 compartments). Warn loudly.
+	if (!bCoverageChecked)
+	{
+		const TArray<FVector>& Samples = Buoyancy->GetResolvedSamplesLocal();
+		if (Samples.Num() > 0)
+		{
+			bCoverageChecked = true;
+			TArray<bool> Covered;
+			Covered.Init(false, NComp);
+			for (const FVector& S : Samples)
+			{
+				const int32 Comp = CompartmentForLocalPoint(S);
+				if (Covered.IsValidIndex(Comp))
+				{
+					Covered[Comp] = true;
+				}
+			}
+			FString Uncovered;
+			for (int32 c = 0; c < NComp; ++c)
+			{
+				if (!Covered[c])
+				{
+					Uncovered += FString::Printf(TEXT(" %d"), c);
+				}
+			}
+			if (!Uncovered.IsEmpty())
+			{
+				UE_LOG(LogBox3D, Warning,
+					TEXT("Box3DFlooding on %s: compartment(s)%s contain no buoyancy sample point — flooding there adds weight but never removes displaced volume, so the hull may refuse to settle/sink. Align the buoyancy sample grid with CompartmentGrid (%dx%d), e.g. AutoSampleGrid >= the compartment grid."),
+					*GetNameSafe(GetOwner()), *Uncovered, CompartmentGrid.X, CompartmentGrid.Y);
+			}
+		}
 	}
 
 	const b3WorldId WorldId = InSubsystem.GetBox3DWorldId();
