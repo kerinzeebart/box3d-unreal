@@ -387,8 +387,9 @@ void UBox3DBuoyancyComponent::HandlePreStep(UBox3DWorldSubsystem& InSubsystem, i
 
 	double SumFraction = 0.0;
 	const int32 Count = ResolvedSamplesLocal.Num();
-	for (const FVector& LocalP : ResolvedSamplesLocal)
+	for (int32 SampleIdx = 0; SampleIdx < Count; ++SampleIdx)
 	{
+		const FVector& LocalP = ResolvedSamplesLocal[SampleIdx];
 		const FVector WorldP = BodyXf.TransformPosition(LocalP);
 		const double SurfaceZ = GetWaterSurfaceZ(WorldP, SimTime);
 
@@ -403,10 +404,18 @@ void UBox3DBuoyancyComponent::HandlePreStep(UBox3DWorldSubsystem& InSubsystem, i
 			continue;
 		}
 
+		// Optional flooding hook: a flooded compartment displaces less water, so
+		// this sample's effective volume is scaled down (0 = fully flooded). Pulled
+		// here so there is no dependency on delegate ordering.
+		const double VolumeScale = SampleVolumeScale
+			? FMath::Clamp<double>(SampleVolumeScale(SampleIdx, LocalP), 0.0, 1.0)
+			: 1.0;
+		const double EffectiveVolumeM3 = VolumeM3 * VolumeScale;
+
 		const b3Pos PointB3 = Box3DMath::ToB3Pos(WorldP);
 
 		// Buoyant force (N) along -gravity: rho * g * V_i * fraction.
-		const float BuoyMag = float(double(FluidDensity) * double(G) * VolumeM3 * Fraction);
+		const float BuoyMag = float(double(FluidDensity) * double(G) * EffectiveVolumeM3 * Fraction);
 		b3Vec3 ForceB3 = { UpB3.x * BuoyMag, UpB3.y * BuoyMag, UpB3.z * BuoyMag };
 
 		// Linear drag opposing this point's velocity (already Box3D space, m/s).

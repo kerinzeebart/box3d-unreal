@@ -138,6 +138,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Water")
 	double GetWaterSurfaceZ(FVector WorldLocation, float SimTimeSeconds) const;
 
+	/**
+	 * Optional per-sample volume-scale provider (C++-only; set by
+	 * UBox3DFloodingComponent). Given a sample's index and its body-local point,
+	 * returns a factor in [0,1] that scales that sample's displaced volume — 1 is
+	 * dry, 0 is a fully flooded compartment that displaces nothing. Buoyancy pulls
+	 * this inside its own pre-step, so there is no delegate-ordering dependency.
+	 * Index matches ResolvedSamplesLocal.
+	 */
+	TFunction<float(int32 SampleIndex, const FVector& SampleLocal)> SampleVolumeScale;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
