@@ -181,6 +181,7 @@ bool FPharaonRudderTest::RunTest(const FString& Parameters)
 		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
 		if (!TestNotNull(TEXT("Ship (rest)"), Ship)) { TearDownWorld(World); return false; }
 		Ship->bArcadeHelm = false; // pure speed-gated rudder (no arcade authority floor)
+		Ship->RudderFullSpeedCmS = 300.0f; // original speed gate (default halved for arcade feel)
 		Ship->SetSailSetting(0.0f);
 		StepShip(Ship, Sub, 180); // settle
 		Ship->SetRudderInput(1.0f);
@@ -198,6 +199,8 @@ bool FPharaonRudderTest::RunTest(const FString& Parameters)
 		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
 		if (!TestNotNull(TEXT("Ship (way)"), Ship)) { TearDownWorld(World); return false; }
 		Ship->bArcadeHelm = false; // pure speed-gated rudder (no arcade authority floor)
+		Ship->WindStrength = 5.5e6f;       // original sim-mode tuning this test was calibrated against
+		Ship->RudderFullSpeedCmS = 300.0f; // original speed gate: "way" here must mean the OLD authority curve
 		Ship->WindDirection = FVector(1.0, 0.0, 0.0); // pure astern: drive, no heel
 		Ship->SetSailSetting(1.0f);
 		StepShip(Ship, Sub, 180); // build way
@@ -230,6 +233,11 @@ bool FPharaonDeckCargoTest::RunTest(const FString& Parameters)
 
 		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), 0.0f);
 		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownWorld(World); return false; }
+		// Pin the original sailing-sim model + tuning: this test's ride/slide
+		// margins were calibrated against the 5.5e6 drive, and the arcade default
+		// (hull-forward drive at 2e7) would accelerate the deck ~3.6x harder.
+		Ship->bArcadeHelm = false;
+		Ship->WindStrength = 5.5e6f;
 		Ship->WindDirection = FVector(1.0, 0.0, 0.0); // straight downwind, no heel
 		Ship->SetSailSetting(0.0f);
 		StepShip(Ship, Sub, 300); // settle the hull (heavy galleon settles slowly)
