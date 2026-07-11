@@ -215,10 +215,14 @@ private:
 	bool bBlastPending = false;
 	FVector PendingBlastLocation = FVector::ZeroVector;
 
-	// Deferred-shatter latch (cannonball kill), same dispatch discipline.
+	// Deferred-shatter latch (cannonball kill), same dispatch discipline. The
+	// instigating round is destroyed with the wreck — it SPENT its momentum
+	// tearing the hull apart; left alive, ~100 kg of iron still at speed golfs
+	// 43 kg planks hundreds of metres (real solver behavior, absurd wreckage).
 	bool bShatterPending = false;
 	FVector PendingShatterLocation = FVector::ZeroVector;
 	FVector PendingShatterVelocity = FVector::ZeroVector;
+	TWeakObjectPtr<AActor> PendingShatterInstigator;
 
 	bool bDeadInTheWater = false;
 	float CapsizeTimer = 0.0f;

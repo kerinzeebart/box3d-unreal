@@ -236,7 +236,7 @@ void APharaonAttackBoat::HandleContactBegin(AActor* OtherActor, USceneComponent*
 	// runs during contact dispatch, inside the subsystem's event routing.
 	if (!bShatterPending)
 	{
-		if (const APharaonCannonball* Ball = Cast<APharaonCannonball>(OtherActor))
+		if (APharaonCannonball* Ball = Cast<APharaonCannonball>(OtherActor))
 		{
 			// Pre-step momentum: by contact-dispatch time the solver has already
 			// spent the round's speed on this very hit (see GetImpactMomentum).
@@ -247,6 +247,7 @@ void APharaonAttackBoat::HandleContactBegin(AActor* OtherActor, USceneComponent*
 				PendingShatterVelocity = (Ball->Body && Ball->Body->HasValidBody())
 					? Ball->Body->GetLinearVelocity()
 					: FVector::ZeroVector;
+				PendingShatterInstigator = Ball;
 			}
 			return; // a soft ball tap is just a shove; never arms the ram charge
 		}
@@ -405,6 +406,14 @@ void APharaonAttackBoat::ShatterFromImpact(const FVector& ImpactLocation, const 
 
 		Plank->FinishSpawning(Xf);
 	}
+
+	// The round is spent — it buried itself in the hull it tore apart. (Left
+	// alive it keeps its remaining momentum and golfs planks out of the scene.)
+	if (AActor* SpentRound = PendingShatterInstigator.Get())
+	{
+		SpentRound->Destroy();
+	}
+	PendingShatterInstigator.Reset();
 
 	// The reward bobbing in the wreckage: powder and timber for the Monte Cristo.
 	if (bDropSalvage)

@@ -231,23 +231,85 @@ bool UBox3DBuoyancyComponent::EnsureInitialized()
 
 	const b3BodyId BodyId = Body->GetBodyId();
 
-	// Body shape bounds: world AABB (meters) mapped to a body-local box in UE cm.
-	// At spawn bodies are typically axis-aligned, so the world AABB extents are
-	// the body-local extents; the centre is inverse-transformed to body space so
-	// off-origin shapes place their samples correctly.
-	const b3AABB Aabb = b3Body_ComputeAABB(BodyId);
+	// Body shape bounds, computed in BODY-LOCAL space and mapped to UE cm.
+	// b3Body_ComputeAABB() returns the WORLD AABB, which is only equal to the
+	// body-local extents when the body happens to be axis-aligned at this
+	// instant; a body spawned with any other yaw (e.g. Pharaon debris planks,
+	// fanned out on evenly spaced bearings) gets a world AABB inflated by the
+	// rotation — up to ~4.5x the true box volume at 60 degrees — which then
+	// overshoots the buoyant force and launches the body. Instead, union each
+	// attached shape's OWN local-space AABB (identity transform): hull data is
+	// already baked with its shape-local offset at creation time, and sphere/
+	// capsule centers are stored in body-local space by definition, so this is
+	// exact and independent of the body's current world orientation.
+	b3AABB Aabb = { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
+	bool bHaveAabb = false;
+	{
+		const int32 ShapeCount = b3Body_GetShapeCount(BodyId);
+		if (ShapeCount > 0)
+		{
+			TArray<b3ShapeId> ShapeIds;
+			ShapeIds.SetNumUninitialized(ShapeCount);
+			const int32 Written = b3Body_GetShapes(BodyId, ShapeIds.GetData(), ShapeCount);
+			for (int32 i = 0; i < Written; ++i)
+			{
+				const b3ShapeId ShapeId = ShapeIds[i];
+				if (!b3Shape_IsValid(ShapeId))
+				{
+					continue;
+				}
+				b3AABB ShapeAabb;
+				bool bValidShape = true;
+				switch (b3Shape_GetType(ShapeId))
+				{
+					case b3_hullShape:
+					{
+						const b3HullData* Hull = b3Shape_GetHull(ShapeId);
+						bValidShape = Hull != nullptr;
+						if (bValidShape)
+						{
+							ShapeAabb = b3ComputeHullAABB(Hull, b3Transform_identity);
+						}
+						break;
+					}
+					case b3_sphereShape:
+					{
+						const b3Sphere Sphere = b3Shape_GetSphere(ShapeId);
+						ShapeAabb = b3ComputeSphereAABB(&Sphere, b3Transform_identity);
+						break;
+					}
+					case b3_capsuleShape:
+					{
+						const b3Capsule Capsule = b3Shape_GetCapsule(ShapeId);
+						ShapeAabb = b3ComputeCapsuleAABB(&Capsule, b3Transform_identity);
+						break;
+					}
+					default:
+						bValidShape = false; // mesh/height-field/compound: not a buoyant-body use case today.
+						break;
+				}
+				if (!bValidShape)
+				{
+					continue;
+				}
+				Aabb = bHaveAabb ? b3AABB_Union(Aabb, ShapeAabb) : ShapeAabb;
+				bHaveAabb = true;
+			}
+		}
+	}
+
 	const FVector SizeUE(
 		FMath::Abs(Aabb.upperBound.x - Aabb.lowerBound.x) * Box3DMath::MetersToUE,
 		FMath::Abs(Aabb.upperBound.y - Aabb.lowerBound.y) * Box3DMath::MetersToUE,
 		FMath::Abs(Aabb.upperBound.z - Aabb.lowerBound.z) * Box3DMath::MetersToUE);
 
-	const b3Pos WorldCenterB3 = {
+	// Aabb is already body-local, so its centre converts straight into the
+	// local-frame offset used below — no world transform round-trip needed.
+	const b3Pos LocalCenterB3 = {
 		0.5 * (Aabb.lowerBound.x + Aabb.upperBound.x),
 		0.5 * (Aabb.lowerBound.y + Aabb.upperBound.y),
 		0.5 * (Aabb.lowerBound.z + Aabb.upperBound.z) };
-	const FVector WorldCenterUE = Box3DMath::ToUEPos(WorldCenterB3);
-	const FTransform BodyXf = Box3DMath::ToUETransform(b3Body_GetTransform(BodyId));
-	const FVector LocalCenter = BodyXf.InverseTransformPosition(WorldCenterUE);
+	const FVector LocalCenter = Box3DMath::ToUEPos(LocalCenterB3);
 
 	ImmersionDepthCm = SizeUE.Z;
 
