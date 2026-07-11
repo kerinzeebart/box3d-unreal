@@ -132,6 +132,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Blast", meta = (ClampMin = "0"))
 	float BlastRadius = 900.0f;
 
+	/** Hole area (cm^2) the ram blast tears in the ship's hull at the strike
+	 *  point, fed to the ship's flooding model. A charge below the waterline is
+	 *  what actually starts her flooding — a ram is a big, jagged hole. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Blast", meta = (ClampMin = "0"))
+	float BlastBreachAreaCm2 = 1200.0f;
+
 	// --- Shatter (cannonball kill) --------------------------------------------
 
 	/** Incoming round momentum (kg*cm/s = ball mass * speed) past which a hit

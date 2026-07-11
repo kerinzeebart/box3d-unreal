@@ -249,11 +249,16 @@ bool FPharaonDeckCargoTest::RunTest(const FString& Parameters)
 		// Let the crates settle onto the deck.
 		StepShip(Ship, Sub, 120);
 
-		// Collect the crate actors (ABox3DBodyActor spawned by the ship).
+		// Collect the crate actors from the ship's own cargo manifest (a world-wide
+		// ABox3DBodyActor sweep would also net the debris pool's 64 parked chunks,
+		// which sit at the park depth far below the deck).
 		TArray<ABox3DBodyActor*> Crates;
-		for (TActorIterator<ABox3DBodyActor> It(World); It; ++It)
+		for (const TWeakObjectPtr<ABox3DBodyActor>& Cargo : Ship->GetDeckCargo())
 		{
-			Crates.Add(*It);
+			if (ABox3DBodyActor* Crate = Cargo.Get())
+			{
+				Crates.Add(Crate);
+			}
 		}
 		bOk &= TestTrue(FString::Printf(TEXT("Found >= 4 crate actors (%d)"), Crates.Num()), Crates.Num() >= Wanted);
 

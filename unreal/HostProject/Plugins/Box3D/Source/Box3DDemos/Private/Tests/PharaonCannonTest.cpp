@@ -14,6 +14,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "PharaonAttackBoat.h"
+#include "PharaonBreachListener.h"
 #include "PharaonCannonball.h"
 #include "PharaonResourceComponent.h"
 #include "PharaonSalvage.h"
@@ -22,6 +23,7 @@
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
 #include "Box3DBodyTypes.h"
+#include "Box3DDebrisPoolComponent.h"
 #include "Box3DWorldSubsystem.h"
 
 #include "Engine/Engine.h"
@@ -469,6 +471,72 @@ bool FPharaonArcadeHelmTest::RunTest(const FString& Parameters)
 		}
 		bOk &= TestTrue(FString::Printf(TEXT("Arcade rudder swung the head >= 30 deg (max %.1f deg)"), MaxYawDelta),
 			bTurned);
+	}
+	TearDownCannonWorld(World);
+	return bOk;
+}
+
+// The full hit -> breach + debris + flooding pipeline, end to end: a battery
+// fired at an anchored second hull 30 m off the beam holes it. Within 10 sim s
+// the target records >= 1 breach, throws splinter debris (active chunks > 0),
+// and broadcasts OnHullBreached (the designer's cosmetic hook). All rounds are
+// aimed to converge on the target's keel amidships, so the descending shot line
+// crosses the hull well above the breach speed floor.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonBreachHullTest, "Box3D.Pharaon.ProjectileBreachesHull", PharaonCannonTestFlags)
+bool FPharaonBreachHullTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeCannonPlayWorld(TEXT("PharaonBreachHull"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownCannonWorld(World); return false; }
+
+		// Firing ship at the origin; target hull 30 m off her starboard beam (ship
+		// unrotated: forward +X, starboard +Y), both anchored on flat water.
+		APharaonShipPawn* Gunner = SpawnCannonShip(World, FVector(0, 0, 60.0), 0.0f);
+		APharaonShipPawn* Target = SpawnCannonShip(World, FVector(0, 3000.0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Gunner"), Gunner) || !TestNotNull(TEXT("Target"), Target))
+		{
+			TearDownCannonWorld(World);
+			return false;
+		}
+
+		// Watch the target's breach broadcast (dynamic delegates need a UObject sink).
+		UPharaonBreachListener* Listener = NewObject<UPharaonBreachListener>();
+		Target->OnHullBreached.AddDynamic(Listener, &UPharaonBreachListener::OnBreach);
+
+		// Settle both hulls to draft so the muzzle fires from a quiet, level ship.
+		Gunner->SetSailSetting(0.0f);
+		Gunner->SetRudderInput(0.0f);
+		for (int32 i = 0; i < 300; ++i) { Gunner->UpdateSail(DT); Sub->Tick(DT); }
+
+		bOk &= TestEqual(TEXT("Target unbreached before the salvo"), Target->GetHullBreachCount(), 0);
+
+		// Fire the battery at the target, fly the rounds, re-fire as each reload
+		// clears; stop the moment the first breach lands.
+		const FVector AimAt = Target->GetActorLocation();
+		Gunner->FireAtWorldLocation(AimAt);
+		int32 DebrisAtBreach = 0;
+		for (int32 i = 0; i < 600 && Target->GetHullBreachCount() == 0; ++i) // up to 10 s
+		{
+			Gunner->UpdateSail(DT); // ticks the reload clocks
+			if (Gunner->GetReloadRemaining(+1) <= 0.0f)
+			{
+				Gunner->FireAtWorldLocation(AimAt);
+			}
+			Sub->Tick(DT);
+			if (Target->GetHullBreachCount() > 0)
+			{
+				DebrisAtBreach = Target->Debris ? Target->Debris->GetActiveCount() : 0;
+			}
+		}
+
+		bOk &= TestTrue(FString::Printf(TEXT("Target hull breached (%d breaches)"), Target->GetHullBreachCount()),
+			Target->GetHullBreachCount() >= 1);
+		bOk &= TestTrue(FString::Printf(TEXT("Breach threw splinter debris (%d active)"), DebrisAtBreach),
+			DebrisAtBreach > 0);
+		bOk &= TestTrue(FString::Printf(TEXT("OnHullBreached broadcast (%d events, last tier %d)"),
+			Listener->BreachEvents, Listener->LastTier), Listener->BreachEvents >= 1);
 	}
 	TearDownCannonWorld(World);
 	return bOk;

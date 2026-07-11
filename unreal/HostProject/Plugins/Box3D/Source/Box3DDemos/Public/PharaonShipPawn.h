@@ -13,12 +13,21 @@ class UCameraComponent;
 class UBox3DBodyComponent;
 class UBox3DBoxShapeComponent;
 class UBox3DWorldSubsystem;
+class UBox3DFloodingComponent;
+class UBox3DDebrisPoolComponent;
 class ABox3DBodyActor;
 class APharaonCannonball;
 class UPharaonResourceComponent;
 class UInputMappingContext;
 class UInputAction;
 struct FInputActionValue;
+
+/** Fired when a hull hit punches a breach. WorldPoint is the impact point (UE
+ *  world cm), Tier is the hole size (1 = small, 2 = medium, 3 = large), and
+ *  bBelowWaterline is true when the hole sits under the local water surface
+ *  (so it actually takes on water). The designer's hook for Niagara splinters,
+ *  hull decals and impact audio. */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FPharaonHullBreachedSignature, FVector, WorldPoint, int32, Tier, bool, bBelowWaterline);
 
 /**
  * "Operation Pharaon" player-sailable galleon — a Box3D-driven ship whose motion
@@ -109,6 +118,16 @@ public:
 	 *  chopper concern). Broadsides consume it; salvage casks restock it. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UPharaonResourceComponent> Resources;
+
+	/** Compartment flooding fed by hull breaches. Its 3x2 compartment grid is
+	 *  kept aligned 1:1 with the buoyancy sample grid (SampleGridLength x
+	 *  SampleGridBeam) so each flooded compartment actually loses displacement. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UBox3DFloodingComponent> Flooding;
+
+	/** Pooled, deterministic splinter debris thrown by hull hits. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UBox3DDebrisPoolComponent> Debris;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UStaticMeshComponent> KeelMesh;
@@ -533,6 +552,56 @@ public:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Pharaon|Damage")
 	float HullDamage = 0.0f;
 
+	// --- Breach tiers (impact energy proxy = ApproachSpeedCmS) ----------------
+	// A hit slower than BreachSpeedSmall does no structural damage (fenders, wake
+	// slaps, a crate nudging the rail). At or above each threshold a hole of the
+	// matching area is punched and that tier's splinter count is thrown.
+
+	/** Closing speed (cm/s) at/above which a hit punches a SMALL hole. Below it,
+	 *  no breach. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	float BreachSpeedSmall = 800.0f;
+
+	/** Closing speed (cm/s) at/above which a hit punches a MEDIUM hole. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	float BreachSpeedMedium = 2000.0f;
+
+	/** Closing speed (cm/s) at/above which a hit punches a LARGE hole. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	float BreachSpeedLarge = 4000.0f;
+
+	/** Small/medium/large breach hole areas fed to the flooding model (cm^2). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	float BreachAreaSmallCm2 = 150.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	float BreachAreaMediumCm2 = 500.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	float BreachAreaLargeCm2 = 1200.0f;
+
+	/** Small/medium/large debris chunk counts thrown by a breach. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	int32 BreachDebrisSmall = 4;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	int32 BreachDebrisMedium = 8;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	int32 BreachDebrisLarge = 12;
+
+	/** Number of hull breaches recorded this session (each hull hit past
+	 *  BreachSpeedSmall books one). Exposed for HUD/QA. */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Pharaon|Damage")
+	int32 HullBreachCount = 0;
+
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
+	int32 GetHullBreachCount() const { return HullBreachCount; }
+
+	/** Fired whenever a hull hit punches a breach (the designer's cosmetic hook). */
+	UPROPERTY(BlueprintAssignable, Category = "Pharaon|Damage")
+	FPharaonHullBreachedSignature OnHullBreached;
+
 	/** Book damage from an absorbed impulse magnitude (kg*cm/s). Thematic log. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
 	void ApplyHullDamage(float ReceivedImpulseMagnitude);
@@ -592,6 +661,14 @@ private:
 	/** Place (or clear) the cosmetic deck guns at the gunports. Runs from
 	 *  OnConstruction; a no-op wherever the art pack is absent. */
 	void RebuildCannonVisuals();
+
+	/** Body->OnBox3DHit listener: derive the breach tier from the closing speed,
+	 *  punch the hole into the flooding model, throw splinter debris, book the
+	 *  impulse on the existing damage meter and broadcast OnHullBreached. Runs
+	 *  post-step (event dispatch), so AddBreach/SpawnBurst are safe here; it never
+	 *  destroys an actor. */
+	UFUNCTION()
+	void HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS);
 
 	// Enhanced Input callbacks.
 	void OnSheet(const FInputActionValue& Value);

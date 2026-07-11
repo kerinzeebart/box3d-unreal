@@ -11,6 +11,8 @@
 #include "Box3DBodyTypes.h"
 #include "Box3DBoxShapeComponent.h"
 #include "Box3DBuoyancyComponent.h"
+#include "Box3DDebrisPoolComponent.h"
+#include "Box3DFloodingComponent.h"
 #include "Box3DWorldSubsystem.h"
 
 #include "Camera/CameraComponent.h"
@@ -106,6 +108,14 @@ APharaonShipPawn::APharaonShipPawn()
 	Resources = CreateDefaultSubobject<UPharaonResourceComponent>(TEXT("Resources"));
 	Resources->AmmoCapacity = 24;
 
+	// --- Battle damage: compartment flooding + splinter debris ---------------
+	// Flooding's default 3x2 compartment grid lines up 1:1 with the buoyancy
+	// sample grid (SampleGridLength x SampleGridBeam, both 3x2), so a flooded
+	// compartment actually sheds displacement. Debris throws pooled splinters on
+	// every breach. Both are plain actor components (no scene attachment).
+	Flooding = CreateDefaultSubobject<UBox3DFloodingComponent>(TEXT("Flooding"));
+	Debris = CreateDefaultSubobject<UBox3DDebrisPoolComponent>(TEXT("Debris"));
+
 	// Showcase art pack defaults (loaded only where the pack exists — see
 	// PharaonMeshFit; CI worlds keep the placeholder cubes).
 	ShipMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
@@ -144,12 +154,17 @@ void APharaonShipPawn::ApplyHullDimensions()
 	// Shapes: half-extents + local placement. Keel at the body origin.
 	// Every hull box reports contacts so a ramming skiff and a landing chopper are
 	// both detectable via the body's contact stream (both sides need this flag).
+	// The keel and both castles opt into hit events: a fast enough collision on
+	// any of them (a round, a ramming skiff) raises a b3ContactHitEvent that
+	// HandleHullHit turns into a breach. bEnableHitEvents on one side of a pair is
+	// enough to generate the event, so the impactor need not opt in.
 	if (Keel)
 	{
 		Keel->HalfExtent = KeelHalfExtent;
 		Keel->Density = KeelDensity;
 		Keel->Friction = HullFriction;
 		Keel->bContactEvents = true;
+		Keel->bEnableHitEvents = true;
 		Keel->SetRelativeLocation(FVector::ZeroVector);
 	}
 	if (Sterncastle)
@@ -158,6 +173,7 @@ void APharaonShipPawn::ApplyHullDimensions()
 		Sterncastle->Density = SuperstructureDensity;
 		Sterncastle->Friction = HullFriction;
 		Sterncastle->bContactEvents = true;
+		Sterncastle->bEnableHitEvents = true;
 		Sterncastle->SetRelativeLocation(SterncastleCenter);
 	}
 	if (Forecastle)
@@ -166,6 +182,7 @@ void APharaonShipPawn::ApplyHullDimensions()
 		Forecastle->Density = SuperstructureDensity;
 		Forecastle->Friction = HullFriction;
 		Forecastle->bContactEvents = true;
+		Forecastle->bEnableHitEvents = true;
 		Forecastle->SetRelativeLocation(ForecastleCenter);
 	}
 	if (Helipad)
@@ -271,6 +288,89 @@ void APharaonShipPawn::BeginPlay()
 	ConfigureBuoyancy();
 	SpringArm->TargetArmLength = CameraDistance;
 	SpringArm->CameraLagSpeed = CameraLagSpeed;
+
+	// Hull hits (rounds, ramming skiffs) drive the breach/debris/flooding pipeline.
+	if (Body)
+	{
+		Body->OnBox3DHit.AddDynamic(this, &APharaonShipPawn::HandleHullHit);
+	}
+}
+
+void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS)
+{
+	// Impact energy proxy: the closing speed. Map it to a breach tier; a hit
+	// slower than the small threshold is a harmless bump and books nothing.
+	int32 Tier;
+	float HoleAreaCm2;
+	int32 DebrisCount;
+	if (ApproachSpeedCmS >= BreachSpeedLarge)
+	{
+		Tier = 3; HoleAreaCm2 = BreachAreaLargeCm2; DebrisCount = BreachDebrisLarge;
+	}
+	else if (ApproachSpeedCmS >= BreachSpeedMedium)
+	{
+		Tier = 2; HoleAreaCm2 = BreachAreaMediumCm2; DebrisCount = BreachDebrisMedium;
+	}
+	else if (ApproachSpeedCmS >= BreachSpeedSmall)
+	{
+		Tier = 1; HoleAreaCm2 = BreachAreaSmallCm2; DebrisCount = BreachDebrisSmall;
+	}
+	else
+	{
+		return; // below the breach floor: no structural damage
+	}
+
+	// The breach point in pure UE body-local space (the flooding model wants a
+	// body-local hole; no Box3D conversion crosses here — see the iron rules).
+	const FVector LocalPoint = GetActorTransform().InverseTransformPosition(ImpactPoint);
+
+	// Below the waterline? Read the SAME surface the buoyancy/flooding use, on the
+	// deterministic sim clock, so "takes on water" agrees with the flood model.
+	bool bBelowWaterline = false;
+	if (Buoyancy)
+	{
+		const UBox3DWorldSubsystem* Sub = GetSubsystem();
+		const float SimTime = Sub ? float(Sub->GetSimTimeSeconds()) : 0.0f;
+		bBelowWaterline = double(ImpactPoint.Z) < Buoyancy->GetWaterSurfaceZ(ImpactPoint, SimTime);
+	}
+
+	// Debris inherits the impactor's velocity; its momentum also books the hull
+	// damage on the existing lose-condition meter (mass * closing speed).
+	FVector ImpactorVelCmS = FVector::ZeroVector;
+	float ImpactorMassKg = 0.0f;
+	if (OtherActor)
+	{
+		if (const UBox3DBodyComponent* OtherBody = OtherActor->FindComponentByClass<UBox3DBodyComponent>())
+		{
+			if (OtherBody->HasValidBody())
+			{
+				ImpactorVelCmS = OtherBody->GetLinearVelocity();
+				ImpactorMassKg = OtherBody->GetBodyMass();
+			}
+		}
+	}
+
+	if (Flooding)
+	{
+		Flooding->AddBreach(LocalPoint, HoleAreaCm2);
+	}
+	if (Debris)
+	{
+		Debris->SpawnBurst(ImpactPoint, ImpactNormal, ImpactorVelCmS, DebrisCount);
+	}
+
+	// Book the absorbed impulse (kg*cm/s). A cannonball always carries mass; fall
+	// back to a nominal round if the impactor body is gone.
+	const float MassProxyKg = ImpactorMassKg > 0.0f ? ImpactorMassKg : 100.0f;
+	ApplyHullDamage(MassProxyKg * ApproachSpeedCmS);
+
+	++HullBreachCount;
+	OnHullBreached.Broadcast(ImpactPoint, Tier, bBelowWaterline);
+
+	UE_LOG(LogPharaon, Warning,
+		TEXT("MONTE CRISTO HOLED - TIER %d BREACH (%.0f cm2) AT %s, CLOSING %.0f cm/s, %s WATERLINE"),
+		Tier, HoleAreaCm2, *ImpactPoint.ToCompactString(), ApproachSpeedCmS,
+		bBelowWaterline ? TEXT("BELOW") : TEXT("ABOVE"));
 }
 
 UBox3DWorldSubsystem* APharaonShipPawn::GetSubsystem() const

@@ -12,6 +12,7 @@
 #include "Box3DBodyTypes.h"
 #include "Box3DBoxShapeComponent.h"
 #include "Box3DBuoyancyComponent.h"
+#include "Box3DFloodingComponent.h"
 #include "Box3DWorldSubsystem.h"
 
 #include "Components/StaticMeshComponent.h"
@@ -292,6 +293,15 @@ void APharaonAttackBoat::Detonate()
 			if (APharaonShipPawn* Ship = Cast<APharaonShipPawn>(Target))
 			{
 				Ship->ApplyHullDamage(BlastImpulse);
+			}
+
+			// Punch a hole at the ram point so the charge actually floods her.
+			// Runs from UpdateSeek (outside the physics step) — AddBreach is safe
+			// here. Body-local point is pure UE space (no Box3D conversion).
+			if (UBox3DFloodingComponent* ShipFlooding = Target->FindComponentByClass<UBox3DFloodingComponent>())
+			{
+				const FVector LocalPoint = Target->GetActorTransform().InverseTransformPosition(Center);
+				ShipFlooding->AddBreach(LocalPoint, BlastBreachAreaCm2);
 			}
 		}
 	}
