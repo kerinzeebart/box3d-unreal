@@ -1,7 +1,10 @@
 // Copyright 2026 kerinzeebart. All Rights Reserved.
 
 #include "PharaonShipPawn.h"
+#include "PharaonCannonball.h"
 #include "PharaonLog.h"
+#include "PharaonMeshFit.h"
+#include "PharaonResourceComponent.h"
 
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
@@ -97,6 +100,19 @@ APharaonShipPawn::APharaonShipPawn()
 	// --- Deterministic pontoon buoyancy. Grid/volume set in ConfigureBuoyancy. ---
 	Buoyancy = CreateDefaultSubobject<UBox3DBuoyancyComponent>(TEXT("Buoyancy"));
 
+	// --- Powder magazine: a galleon carries a modest ration of broadsides and
+	//     re-arms from salvaged wrecks, so ammo is a real decision. Fuel side
+	//     unused (UpdateResources is never called on a sailing hull). ---
+	Resources = CreateDefaultSubobject<UPharaonResourceComponent>(TEXT("Resources"));
+	Resources->AmmoCapacity = 24;
+
+	// Showcase art pack defaults (loaded only where the pack exists — see
+	// PharaonMeshFit; CI worlds keep the placeholder cubes).
+	ShipMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
+		TEXT("/Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00.SM_ShipMainBody_00")));
+	CannonMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
+		TEXT("/Game/PharaonAssets/Meshes/Props/SM_Cannon_00.SM_Cannon_00")));
+
 	// --- Chase camera (NOT physics). Absolute rotation; Tick tracks heading
 	//     only so it ignores heel/pitch. ---
 	SpringArm = CreateDefaultSubobject<USpringArmComponent>(TEXT("SpringArm"));
@@ -120,6 +136,7 @@ void APharaonShipPawn::OnConstruction(const FTransform& Transform)
 	Super::OnConstruction(Transform);
 	ApplyHullDimensions();
 	ApplyShipMesh();
+	RebuildCannonVisuals();
 }
 
 void APharaonShipPawn::ApplyHullDimensions()
@@ -183,11 +200,12 @@ void APharaonShipPawn::ApplyShipMesh()
 		return;
 	}
 
-	// Load the galleon hull if an override is set. The art's frame is Y-along-
-	// length with the bow at mesh −Y; MeshRelativeRotation (yaw +90°) turns it so
-	// the bow faces pawn +X, and MeshRelativeLocation re-centres the mesh bounds
-	// on the body origin (see the class header for the full derivation).
-	UStaticMesh* Hull = ShipMeshOverride.IsNull() ? nullptr : ShipMeshOverride.LoadSynchronous();
+	// Load the galleon hull where the art pack exists (guarded load: never from
+	// the CDO constructor, silent when the package is absent). The art's frame is
+	// Y-along-length with the bow at mesh −Y; MeshRelativeRotation (yaw +90°)
+	// turns it so the bow faces pawn +X, and MeshRelativeLocation re-centres the
+	// mesh bounds on the body origin (see the class header for the derivation).
+	UStaticMesh* Hull = PharaonMeshFit::LoadIfPresent(ShipMeshOverride);
 	const bool bUseOverride = (Hull != nullptr);
 
 	if (bUseOverride)
@@ -215,6 +233,9 @@ void APharaonShipPawn::ConfigureBuoyancy()
 	{
 		return;
 	}
+	// WaterBody mode binds to the level's water actor (exact rendered-wave
+	// match); with none present it falls back to the analytic plane below.
+	Buoyancy->SurfaceMode = WaterSurfaceMode;
 	Buoyancy->WaterLevelZ = WaterLevelZ;
 	Buoyancy->FluidDensity = FluidDensity;
 	Buoyancy->LinearDragCoefficient = BuoyancyLinearDrag;
@@ -292,6 +313,10 @@ void APharaonShipPawn::UpdateSail(float DeltaSeconds)
 	{
 		return;
 	}
+
+	// Gun crews ram powder on the fixed step, same clock as everything else.
+	PortReloadRemaining = FMath::Max(0.0f, PortReloadRemaining - DeltaSeconds);
+	StarboardReloadRemaining = FMath::Max(0.0f, StarboardReloadRemaining - DeltaSeconds);
 
 	// Integrate the sheet: W trims in toward 1, S eases out toward 0, then holds.
 	if (FMath::Abs(SheetInput) > KINDA_SMALL_NUMBER)
@@ -399,8 +424,10 @@ ABox3DBodyActor* APharaonShipPawn::SpawnCrate(const FVector& LocalCenter)
 	Shape->AttachToComponent(Crate->GetBodyComponent(), FAttachmentTransformRules::KeepRelativeTransform);
 	Shape->RegisterComponent();
 
-	// Buoyancy so a crate that slides overboard floats rather than sinks.
+	// Buoyancy so a crate that slides overboard floats rather than sinks. Same
+	// water binding as the ship: rendered waves when a WaterBody exists.
 	UBox3DBuoyancyComponent* CrateBuoyancy = NewObject<UBox3DBuoyancyComponent>(Crate);
+	CrateBuoyancy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody;
 	CrateBuoyancy->WaterLevelZ = WaterLevelZ;
 	CrateBuoyancy->FluidDensity = FluidDensity;
 	CrateBuoyancy->AutoSampleGrid = FIntPoint(2, 2);
@@ -411,6 +438,136 @@ ABox3DBodyActor* APharaonShipPawn::SpawnCrate(const FVector& LocalCenter)
 	Crate->FinishSpawning(Xf);
 	DeckCargo.Add(Crate);
 	return Crate;
+}
+
+FVector APharaonShipPawn::GetGunportLocal(int32 GunIndex, int32 Side) const
+{
+	const int32 N = FMath::Max(NumGunsPerSide, 1);
+	const double Span = KeelHalfExtent.X * GunSpanFraction;
+	const double Fx = (N == 1) ? 0.0 : (double(GunIndex) / double(N - 1)) * 2.0 - 1.0; // -1..1
+	// Outboard of the beam by the ball radius + clearance, so a spawned round's
+	// sphere never starts inside the keel box.
+	const double Y = double(Side >= 0 ? 1 : -1) * (KeelHalfExtent.Y + CannonBallRadius + GunMuzzleOutboardOffset);
+	return FVector(Fx * Span, Y, GunDeckLocalZ);
+}
+
+int32 APharaonShipPawn::FireBroadside(int32 Side)
+{
+	Side = (Side >= 0) ? 1 : -1;
+	UWorld* World = GetWorld();
+	if (!World || !Body || !Body->HasValidBody())
+	{
+		return 0;
+	}
+	float& Reload = (Side > 0) ? StarboardReloadRemaining : PortReloadRemaining;
+	if (Reload > 0.0f)
+	{
+		return 0; // crews still ramming powder on that side
+	}
+
+	const FTransform BodyXf = GetActorTransform();
+	// Muzzle line in body space: outboard along ±Y, elevated a few degrees. With
+	// the ship heeled the whole battery heels with her — aim by sailing.
+	const float ElevRad = FMath::DegreesToRadians(MuzzleElevationDegrees);
+	const FVector MuzzleDirLocal(0.0, double(Side) * FMath::Cos(ElevRad), FMath::Sin(ElevRad));
+	const FVector MuzzleDir = BodyXf.TransformVectorNoScale(MuzzleDirLocal);
+	const FVector ShipVel = Body->GetLinearVelocity();
+
+	int32 Fired = 0;
+	for (int32 g = 0; g < NumGunsPerSide; ++g)
+	{
+		if (!Resources || !Resources->TryConsumeAmmo(1))
+		{
+			break; // magazine dry mid-salvo (TryConsumeAmmo logs GUNS DRY)
+		}
+
+		const FVector MuzzleWorld = BodyXf.TransformPosition(GetGunportLocal(g, Side));
+		const FTransform BallXf(FQuat::Identity, MuzzleWorld);
+		APharaonCannonball* Ball =
+			World->SpawnActorDeferred<APharaonCannonball>(APharaonCannonball::StaticClass(), BallXf);
+		if (!Ball)
+		{
+			break;
+		}
+		Ball->Radius = CannonBallRadius;
+		Ball->Density = CannonBallDensity;
+		Ball->WaterLevelZ = WaterLevelZ;
+		// The round leaves at muzzle speed relative to the SHIP: inherit her way.
+		Ball->Body->InitialLinearVelocity = MuzzleDir * MuzzleSpeedCmS + ShipVel;
+		Ball->FinishSpawning(BallXf);
+
+		// Newton's third law, uncheated: the hull absorbs the round's launch
+		// momentum at the gunport, up at gun-deck height — the recoil heel of a
+		// full broadside is this line, not a scripted lean.
+		const float BallMomentum = Ball->ComputeMassKg() * MuzzleSpeedCmS;
+		Body->AddImpulseAtLocation(-MuzzleDir * BallMomentum, MuzzleWorld, true);
+		++Fired;
+	}
+
+	if (Fired > 0)
+	{
+		Reload = BroadsideReloadSeconds;
+		UE_LOG(LogPharaon, Log, TEXT("BROADSIDE %s - %d GUNS SPOKE, IRON ON THE WATER (MAGAZINE %d)"),
+			Side > 0 ? TEXT("STARBOARD") : TEXT("PORT"), Fired, Resources ? Resources->GetAmmo() : 0);
+	}
+	return Fired;
+}
+
+void APharaonShipPawn::RebuildCannonVisuals()
+{
+	for (UStaticMeshComponent* Old : CannonVisuals)
+	{
+		if (Old)
+		{
+			Old->DestroyComponent();
+		}
+	}
+	CannonVisuals.Reset();
+
+	// Cosmetic only, and only where the art pack lives (never on the CDO).
+	UStaticMesh* CannonMesh = PharaonMeshFit::LoadIfPresent(CannonMeshOverride);
+	if (!CannonMesh || !Body)
+	{
+		return;
+	}
+
+	for (int32 Side : { -1, 1 })
+	{
+		for (int32 g = 0; g < NumGunsPerSide; ++g)
+		{
+			UStaticMeshComponent* Gun = NewObject<UStaticMeshComponent>(this, NAME_None, RF_Transient);
+			Gun->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Gun->SetGenerateOverlapEvents(false);
+			Gun->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+			Gun->RegisterComponent();
+
+			// Sit the carriage inboard of its gunport, on the gun deck, muzzle
+			// pointing outboard (mesh fitted X-along-barrel, then yawed ±90°).
+			FVector GunLocal = GetGunportLocal(g, Side);
+			GunLocal.Y = double(Side) * (KeelHalfExtent.Y - CannonVisualHalfExtent.X * 0.5);
+			const FRotator OutboardYaw(0.0, Side > 0 ? 90.0 : -90.0, 0.0);
+			const FQuat ComposedQ = OutboardYaw.Quaternion() * CannonMeshRelativeRotation.Quaternion();
+			// Barrel is X-long pre-yaw; after the ±90° yaw it spans Y in body space.
+			const FVector BodyFrameExtent(CannonVisualHalfExtent.Y, CannonVisualHalfExtent.X, CannonVisualHalfExtent.Z);
+			if (!PharaonMeshFit::ApplyFitted(Gun, CannonMeshOverride, BodyFrameExtent, GunLocal, ComposedQ.Rotator()))
+			{
+				Gun->DestroyComponent();
+				continue;
+			}
+			CannonVisuals.Add(Gun);
+		}
+	}
+}
+
+void APharaonShipPawn::RepairHull(float Amount)
+{
+	if (Amount <= 0.0f || HullDamage <= 0.0f)
+	{
+		return;
+	}
+	HullDamage = FMath::Max(0.0f, HullDamage - Amount);
+	UE_LOG(LogPharaon, Log, TEXT("CARPENTER REPORTS - HULL PATCHED, INTEGRITY %.0f%%"),
+		GetHullIntegrityPercent());
 }
 
 void APharaonShipPawn::ApplyHullDamage(float ReceivedImpulseMagnitude)
@@ -485,6 +642,16 @@ void APharaonShipPawn::BuildDefaultInput()
 		RudderAction = NewObject<UInputAction>(this, TEXT("IA_ShipRudder"));
 		RudderAction->ValueType = EInputActionValueType::Axis1D;
 	}
+	if (!FirePortAction)
+	{
+		FirePortAction = NewObject<UInputAction>(this, TEXT("IA_ShipFirePort"));
+		FirePortAction->ValueType = EInputActionValueType::Boolean;
+	}
+	if (!FireStarboardAction)
+	{
+		FireStarboardAction = NewObject<UInputAction>(this, TEXT("IA_ShipFireStarboard"));
+		FireStarboardAction->ValueType = EInputActionValueType::Boolean;
+	}
 
 	if (MappingContext)
 	{
@@ -506,6 +673,10 @@ void APharaonShipPawn::BuildDefaultInput()
 		FEnhancedActionKeyMapping& M = MappingContext->MapKey(RudderAction, EKeys::A);
 		M.Modifiers.Add(NewObject<UInputModifierNegate>(this));
 	}
+
+	// Broadsides: Q fires the port battery, E the starboard.
+	MappingContext->MapKey(FirePortAction, EKeys::Q);
+	MappingContext->MapKey(FireStarboardAction, EKeys::E);
 }
 
 void APharaonShipPawn::PawnClientRestart()
@@ -537,6 +708,10 @@ void APharaonShipPawn::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 		EIC->BindAction(SheetAction, ETriggerEvent::Completed, this, &APharaonShipPawn::OnSheet);
 		EIC->BindAction(RudderAction, ETriggerEvent::Triggered, this, &APharaonShipPawn::OnRudder);
 		EIC->BindAction(RudderAction, ETriggerEvent::Completed, this, &APharaonShipPawn::OnRudder);
+		// Started (not Triggered): one salvo per key press; holding Q does not
+		// machine-gun the battery — the reload timers gate the cadence anyway.
+		EIC->BindAction(FirePortAction, ETriggerEvent::Started, this, &APharaonShipPawn::OnFirePort);
+		EIC->BindAction(FireStarboardAction, ETriggerEvent::Started, this, &APharaonShipPawn::OnFireStarboard);
 	}
 }
 
@@ -548,4 +723,14 @@ void APharaonShipPawn::OnSheet(const FInputActionValue& Value)
 void APharaonShipPawn::OnRudder(const FInputActionValue& Value)
 {
 	SetRudderInput(Value.Get<float>());
+}
+
+void APharaonShipPawn::OnFirePort(const FInputActionValue& /*Value*/)
+{
+	FireBroadside(-1);
+}
+
+void APharaonShipPawn::OnFireStarboard(const FInputActionValue& /*Value*/)
+{
+	FireBroadside(+1);
 }

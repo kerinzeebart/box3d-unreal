@@ -9,12 +9,18 @@
 #include "Box3DBodyComponent.h"
 
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 
 APharaonGameMode::APharaonGameMode()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	BoatClass = APharaonAttackBoat::StaticClass();
+
+	// Drop-in playable: as a map's game mode this spawns the Monte Cristo at the
+	// PlayerStart, already possessed — an empty map with water becomes the game.
+	// (Ignored when the class is merely spawned as a runtime director.)
+	DefaultPawnClass = APharaonShipPawn::StaticClass();
 }
 
 void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
@@ -43,6 +49,27 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 void APharaonGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	// Auto-arm when running as the map's real game mode: find the Monte Cristo
+	// (usually our own DefaultPawnClass spawn) once she has had a moment to
+	// settle to her draft. One-shot — a finished mission stays finished.
+	if (bAutoBeginMission && !bMissionActive && State != EPharaonMissionState::Won &&
+		State != EPharaonMissionState::Lost)
+	{
+		AutoBeginTimer += DeltaSeconds;
+		if (AutoBeginTimer >= AutoBeginDelaySeconds)
+		{
+			if (UWorld* World = GetWorld())
+			{
+				TActorIterator<APharaonShipPawn> It(World);
+				if (It)
+				{
+					BeginMission(*It);
+				}
+			}
+		}
+	}
+
 	if (bMissionActive)
 	{
 		UpdateWaves(DeltaSeconds);

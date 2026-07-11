@@ -6,6 +6,7 @@
 #include "GameFramework/Actor.h"
 #include "PharaonAttackBoat.generated.h"
 
+class UStaticMesh;
 class UStaticMeshComponent;
 class UBox3DBodyComponent;
 class UBox3DBoxShapeComponent;
@@ -81,6 +82,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull", meta = (ClampMin = "0"))
 	float HullDensity = 300.0f;
 
+	/** Skiff visual (SM_Wooden_Boat_02 from the art pack when present), fitted
+	 *  to the hull box; the placeholder cube otherwise (CI-safe). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
+	TSoftObjectPtr<UStaticMesh> BoatMeshOverride;
+
+	/** Rotation fitting the boat art onto the X-forward hull (the pack's hulls
+	 *  are Y-along-length, like the galleon — tune here if the art disagrees). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
+	FRotator BoatMeshRelativeRotation = FRotator(0.0, 90.0, 0.0);
+
 	// --- Seek ----------------------------------------------------------------
 
 	/** Propeller thrust per metre of range to the target, N/m (thrust scales with
@@ -121,6 +132,39 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Blast", meta = (ClampMin = "0"))
 	float BlastRadius = 900.0f;
 
+	// --- Shatter (cannonball kill) --------------------------------------------
+
+	/** Incoming round momentum (kg*cm/s = ball mass * speed) past which a hit
+	 *  tears the skiff apart. ~99 kg of iron needs >= ~30 m/s of remaining way —
+	 *  a spent, bobbing round just shoves the hull around. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shatter", meta = (ClampMin = "0"))
+	float ShatterMomentumThreshold = 3.0e5f;
+
+	/** Timber planks thrown by the shatter (each a floating Box3D body). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shatter", meta = (ClampMin = "0"))
+	int32 DebrisPlankCount = 6;
+
+	/** Plank half-extents, cm (~2.2 m ship's timber). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shatter")
+	FVector DebrisPlankHalfExtent = FVector(110.0, 14.0, 7.0);
+
+	/** Plank density, kg/m^3 — dry timber, floats half-proud. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shatter", meta = (ClampMin = "0"))
+	float DebrisDensity = 500.0f;
+
+	/** Outward speed planks leave the wreck at, cm/s (plus the skiff's own way
+	 *  and a push down the shot line). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shatter", meta = (ClampMin = "0"))
+	float DebrisScatterSpeed = 350.0f;
+
+	/** Plank visuals, cycled per plank (SM_WoodBeam_* when the pack exists). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shatter")
+	TArray<TSoftObjectPtr<UStaticMesh>> DebrisMeshes;
+
+	/** Spawn the salvage cask reward with the wreckage. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shatter")
+	bool bDropSalvage = true;
+
 	// --- Capsize / dead-in-the-water -----------------------------------------
 
 	/** up.Z below this counts as capsizing. */
@@ -143,7 +187,15 @@ public:
 
 	/** True until it detonates or is killed — still hunting. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Kill")
-	bool IsActive() const { return !bDeadInTheWater && !bBlastPending; }
+	bool IsActive() const { return !bDeadInTheWater && !bBlastPending && !bShatterPending; }
+
+	/** Tear the skiff apart NOW: throw DebrisPlankCount floating timber bodies
+	 *  (inheriting the hull's way, fanned on deterministic bearings, shoved down
+	 *  the shot line) plus a salvage cask, then destroy the skiff. Normally
+	 *  reached via a cannonball contact (deferred one step, like the ram blast);
+	 *  automation calls it directly from outside the physics step. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Shatter")
+	void ShatterFromImpact(const FVector& ImpactLocation, const FVector& ImpactVelocity);
 
 protected:
 	virtual void BeginPlay() override;
@@ -162,6 +214,11 @@ private:
 	// consumed on the next UpdateSeek so all b3 calls happen outside a step.
 	bool bBlastPending = false;
 	FVector PendingBlastLocation = FVector::ZeroVector;
+
+	// Deferred-shatter latch (cannonball kill), same dispatch discipline.
+	bool bShatterPending = false;
+	FVector PendingShatterLocation = FVector::ZeroVector;
+	FVector PendingShatterVelocity = FVector::ZeroVector;
 
 	bool bDeadInTheWater = false;
 	float CapsizeTimer = 0.0f;

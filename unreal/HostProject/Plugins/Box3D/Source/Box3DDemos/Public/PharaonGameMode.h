@@ -49,6 +49,16 @@ public:
 
 	// --- Tuning --------------------------------------------------------------
 
+	/** When used as the map's actual game mode: automatically arm the mission
+	 *  against the first APharaonShipPawn found, AutoBeginDelaySeconds after
+	 *  play starts (lets her settle to her draft). The arena and automation
+	 *  call BeginMission() explicitly and are unaffected. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission")
+	bool bAutoBeginMission = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission", meta = (ClampMin = "0"))
+	float AutoBeginDelaySeconds = 3.0f;
+
 	/** Waves the player must survive to win. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission", meta = (ClampMin = "1"))
 	int32 TargetWaves = 3;
@@ -131,4 +141,5 @@ private:
 	float ShipCapsizeTimer = 0.0f;
 	int32 InitialCargoCount = 0;
 	bool bMissionActive = false;
+	float AutoBeginTimer = 0.0f;
 };

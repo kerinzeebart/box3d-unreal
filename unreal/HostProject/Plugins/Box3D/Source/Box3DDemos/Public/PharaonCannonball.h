@@ -1,0 +1,114 @@
+// Copyright 2026 kerinzeebart. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "PharaonCannonball.generated.h"
+
+class UBox3DBodyComponent;
+class UBox3DSphereShapeComponent;
+class UStaticMesh;
+class UStaticMeshComponent;
+
+/**
+ * Round shot from the Monte Cristo's broadside — a dense Box3D sphere flown as
+ * a bullet body (continuous collision) so it cannot tunnel through a skiff
+ * hull at muzzle speed.
+ *
+ * The round carries NO scripted damage: the hit is the solver resolving ~100 kg
+ * of iron at 60 m/s, and the TARGET decides what that momentum means (an
+ * APharaonAttackBoat shatters into floating debris when the incoming momentum
+ * beats its ShatterMomentumThreshold — see GetMomentum()).
+ *
+ * Iron sinks: there is deliberately no buoyancy component. A spent round
+ * despawns once it settles DespawnDepthBelowWater under the waterline, or
+ * after MaxLifetimeSeconds as a backstop, so long fights don't accumulate
+ * bodies.
+ *
+ * Visual: SM_Pirate_Cannon_Ball_00 from the showcase art pack when present,
+ * fitted to the collision radius; an engine sphere otherwise (CI-safe).
+ *
+ * Spawners (APharaonShipPawn::FireBroadside, tests) configure Radius/Density
+ * and the body's InitialLinearVelocity between SpawnActorDeferred and
+ * FinishSpawning.
+ */
+UCLASS()
+class BOX3DDEMOS_API APharaonCannonball : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	APharaonCannonball();
+
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void OnConstruction(const FTransform& Transform) override;
+
+	// --- Components ----------------------------------------------------------
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UBox3DBodyComponent> Body;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UBox3DSphereShapeComponent> Shot;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UStaticMeshComponent> ShotMesh;
+
+	// --- Shot tuning ---------------------------------------------------------
+
+	/** Shot radius, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot", meta = (ClampMin = "1"))
+	float Radius = 15.0f;
+
+	/** Iron density, kg/m^3 (~99 kg at the default radius). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot", meta = (ClampMin = "0"))
+	float Density = 7000.0f;
+
+	/** Round-shot visual; fitted to Radius when the art pack is present. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot")
+	TSoftObjectPtr<UStaticMesh> ShotMeshOverride;
+
+	/** Waterline for the sink-despawn check, world Z (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot")
+	float WaterLevelZ = 0.0f;
+
+	/** Depth below the waterline at which a sunk round despawns, cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot", meta = (ClampMin = "0"))
+	float DespawnDepthBelowWater = 1500.0f;
+
+	/** Hard lifetime backstop, seconds. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot", meta = (ClampMin = "0"))
+	float MaxLifetimeSeconds = 20.0f;
+
+	// --- API -----------------------------------------------------------------
+
+	/** |p| = mass * speed the round carries right now, kg*cm/s. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Shot")
+	float GetMomentum() const;
+
+	/** |p| the round carried INTO the current physics step, kg*cm/s — cached on
+	 *  the subsystem's pre-step hook. Contact events are polled AFTER the step,
+	 *  by which time the solver has already bled the round's speed into the
+	 *  collision; a target judging a hit (the skiff's shatter threshold) must
+	 *  read this, not the post-impact GetMomentum(). */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Shot")
+	float GetImpactMomentum() const { return MomentumIntoStep; }
+
+	/** Shot mass from Radius/Density, kg. Valid before the body exists — the
+	 *  ship uses it to book recoil at fire time. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Shot")
+	float ComputeMassKg() const;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+	void ApplyShotSetup();
+	void HandlePreStep(class UBox3DWorldSubsystem& InSubsystem, int64 StepIndex);
+
+	FDelegateHandle PreStepHandle;
+	float MomentumIntoStep = 0.0f;
+	float LifeSeconds = 0.0f;
+};

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Box3DBuoyancyComponent.h" // EBox3DWaterSurfaceMode
 #include "GameFramework/Pawn.h"
 #include "PharaonShipPawn.generated.h"
 
@@ -11,9 +12,10 @@ class USpringArmComponent;
 class UCameraComponent;
 class UBox3DBodyComponent;
 class UBox3DBoxShapeComponent;
-class UBox3DBuoyancyComponent;
 class UBox3DWorldSubsystem;
 class ABox3DBodyActor;
+class APharaonCannonball;
+class UPharaonResourceComponent;
 class UInputMappingContext;
 class UInputAction;
 struct FInputActionValue;
@@ -103,6 +105,11 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UBox3DBuoyancyComponent> Buoyancy;
 
+	/** Powder magazine: only the ammo half is used on a sailing hull (fuel is a
+	 *  chopper concern). Broadsides consume it; salvage casks restock it. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UPharaonResourceComponent> Resources;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UStaticMeshComponent> KeelMesh;
 
@@ -160,11 +167,11 @@ public:
 
 	// --- Hull visual mesh override -------------------------------------------
 
-	/** Optional galleon hull mesh. When set, it is loaded at OnConstruction and
-	 *  shown on HullMesh with MeshRelativeRotation/Location; the placeholder cubes
-	 *  are hidden. Left unset (CI / no galleon assets) the cubes are shown. UMCP
-	 *  sets this to /Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00 in a BP
-	 *  child or instance. */
+	/** Galleon hull mesh, loaded at OnConstruction/BeginPlay and shown on
+	 *  HullMesh with MeshRelativeRotation/Location (placeholder cubes hidden).
+	 *  Defaults to the showcase art pack's SM_ShipMainBody_00 soft path; where
+	 *  that package doesn't exist (CI / no art pack) the load is skipped
+	 *  silently and the cubes are shown instead. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
 	TSoftObjectPtr<UStaticMesh> ShipMeshOverride;
 
@@ -199,6 +206,13 @@ public:
 	float HelipadFriction = 1.2f;
 
 	// --- Buoyancy tuning -----------------------------------------------------
+
+	/** How the buoyancy reads the water surface. WaterBody auto-binds to the
+	 *  level's WaterBody actor (physics rides the exact rendered waves) and
+	 *  silently falls back to the analytic model when none exists (CI, bare
+	 *  maps) — so the default is plug-and-play in both worlds. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy")
+	EBox3DWaterSurfaceMode WaterSurfaceMode = EBox3DWaterSurfaceMode::WaterBody;
 
 	/** Flat resting water height, world Z (cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Buoyancy")
@@ -295,6 +309,64 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "0"))
 	float MaxRudderTorque = 5.5e12f;
 
+	// --- Broadside battery ---------------------------------------------------
+
+	/** Guns per side. Each round fired is a separate Box3D bullet body. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "1"))
+	int32 NumGunsPerSide = 3;
+
+	/** Fraction of the keel half-length the battery spreads across (gunports are
+	 *  evenly spaced over [-f, +f] * KeelHalfExtent.X amidships). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "0", ClampMax = "1"))
+	float GunSpanFraction = 0.5f;
+
+	/** Gun-deck height in body-local Z, cm. Above the waterline, below the
+	 *  castles — and every broadside recoils at this height, which is what makes
+	 *  the hull visibly heel away from her own salvo. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns")
+	float GunDeckLocalZ = 640.0f;
+
+	/** Extra outboard clearance between the beam and a spawned round, cm (keeps
+	 *  the ball's sphere from starting inside the keel box). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "0"))
+	float GunMuzzleOutboardOffset = 60.0f;
+
+	/** Muzzle speed, cm/s (60 m/s — period round shot, ranged for the skiff
+	 *  spawn radius). The round also inherits the ship's own velocity. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "0"))
+	float MuzzleSpeedCmS = 6000.0f;
+
+	/** Barrel elevation above the horizontal, degrees. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "0", ClampMax = "45"))
+	float MuzzleElevationDegrees = 10.0f;
+
+	/** Seconds a side's crews need to reload after firing. Independent per side
+	 *  — a rolling port/starboard rhythm is the intended cadence. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "0"))
+	float BroadsideReloadSeconds = 4.0f;
+
+	/** Round-shot radius, cm (forwarded to each spawned APharaonCannonball). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "1"))
+	float CannonBallRadius = 15.0f;
+
+	/** Round-shot density, kg/m^3 (~99 kg per ball at the default radius). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "0"))
+	float CannonBallDensity = 7000.0f;
+
+	/** Deck-gun visual (SM_Cannon_00 from the art pack when present). Purely
+	 *  cosmetic; one instance is placed inboard of each gunport. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns")
+	TSoftObjectPtr<UStaticMesh> CannonMeshOverride;
+
+	/** Box each deck-gun visual is fitted into (X along the barrel), cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns")
+	FVector CannonVisualHalfExtent = FVector(140.0, 55.0, 70.0);
+
+	/** Extra rotation applied to the cannon mesh before it is yawed outboard
+	 *  (art packs disagree on which axis a barrel points along). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns")
+	FRotator CannonMeshRelativeRotation = FRotator::ZeroRotator;
+
 	// --- Camera --------------------------------------------------------------
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Camera")
@@ -333,6 +405,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
 	TObjectPtr<UInputAction> RudderAction;
 
+	/** Q: fire the port broadside. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
+	TObjectPtr<UInputAction> FirePortAction;
+
+	/** E: fire the starboard broadside. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
+	TObjectPtr<UInputAction> FireStarboardAction;
+
 	// --- Sailing API (also the automation entry points) ----------------------
 
 	/** Set the raw sheet axis, [-1,1]: +1 trims sail IN, -1 eases OUT. Integrated
@@ -365,6 +445,28 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Deck")
 	int32 SpawnDeckCargo(int32 Count);
 
+	// --- Broadside battery (also the automation entry points) -----------------
+
+	/** Fire every loaded gun on one side (+1 starboard, -1 port). Each round is
+	 *  a real ~100 kg Box3D bullet body at MuzzleSpeed, and Newton is not
+	 *  cheated: the hull absorbs each round's full launch momentum at its
+	 *  gunport, so a full broadside visibly heels the ship away from the salvo.
+	 *  Consumes one ammo per gun (rounds stop when the magazine runs dry) and
+	 *  arms that side's reload timer. Returns rounds actually fired. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Guns")
+	int32 FireBroadside(int32 Side);
+
+	/** Seconds until the given side (+1 starboard, -1 port) can fire again. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Guns")
+	float GetReloadRemaining(int32 Side) const
+	{
+		return Side >= 0 ? StarboardReloadRemaining : PortReloadRemaining;
+	}
+
+	/** Gunport position in body-local space (GunIndex in [0, NumGunsPerSide),
+	 *  Side +1 starboard / -1 port). Exposed for tests and HUD markers. */
+	FVector GetGunportLocal(int32 GunIndex, int32 Side) const;
+
 	// --- Damage / survival (the Monte Cristo's condition) --------------------
 
 	/** Accumulated hull damage past which the ship is lost, in received-impulse
@@ -382,6 +484,10 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
 	float GetHullDamage() const { return HullDamage; }
+
+	/** Undo hull damage (salvage carpenter). Clamped at fully repaired. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
+	void RepairHull(float Amount);
 
 	/** Hull integrity as a percentage [0..100]. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
@@ -404,19 +510,32 @@ private:
 	void BuildDefaultInput();
 	void UpdateCamera();
 	ABox3DBodyActor* SpawnCrate(const FVector& LocalCenter);
+	/** Place (or clear) the cosmetic deck guns at the gunports. Runs from
+	 *  OnConstruction; a no-op wherever the art pack is absent. */
+	void RebuildCannonVisuals();
 
 	// Enhanced Input callbacks.
 	void OnSheet(const FInputActionValue& Value);
 	void OnRudder(const FInputActionValue& Value);
+	void OnFirePort(const FInputActionValue& Value);
+	void OnFireStarboard(const FInputActionValue& Value);
 
 	// Desired-input state.
 	float SheetInput = 0.0f;   // raw W/S axis
 	float SailSetting = 0.0f;  // integrated sail setting [0,1]
 	float RudderInput = 0.0f;
 
+	// Per-side reload clocks, ticked down in UpdateSail (the fixed step).
+	float PortReloadRemaining = 0.0f;
+	float StarboardReloadRemaining = 0.0f;
+
 	bool bLoggedUnderway = false;
 	float KnotsLogAccumulator = 0.0f;
 
 	// Deck cargo spawned via SpawnDeckCargo, tracked for the loss condition.
 	TArray<TWeakObjectPtr<ABox3DBodyActor>> DeckCargo;
+
+	// Cosmetic deck-gun meshes, rebuilt by RebuildCannonVisuals.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> CannonVisuals;
 };

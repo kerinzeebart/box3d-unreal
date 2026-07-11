@@ -1,9 +1,13 @@
 // Copyright 2026 kerinzeebart. All Rights Reserved.
 
 #include "PharaonAttackBoat.h"
+#include "PharaonCannonball.h"
 #include "PharaonLog.h"
+#include "PharaonMeshFit.h"
+#include "PharaonSalvage.h"
 #include "PharaonShipPawn.h"
 
+#include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
 #include "Box3DBodyTypes.h"
 #include "Box3DBoxShapeComponent.h"
@@ -45,6 +49,17 @@ APharaonAttackBoat::APharaonAttackBoat()
 
 	Buoyancy = CreateDefaultSubobject<UBox3DBuoyancyComponent>(TEXT("Buoyancy"));
 
+	// Showcase art defaults (loaded only where the pack exists; see
+	// PharaonMeshFit): a real wooden boat for the hull, ship's timbers for the
+	// debris the shatter throws.
+	BoatMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
+		TEXT("/Game/PharaonAssets/Meshes/Props/SM_Wooden_Boat_02.SM_Wooden_Boat_02")));
+	for (int32 i = 0; i <= 5; ++i)
+	{
+		DebrisMeshes.Add(TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
+			FString::Printf(TEXT("/Game/PharaonAssets/Meshes/Props/SM_WoodBeam_%02d.SM_WoodBeam_%02d"), i, i))));
+	}
+
 	ApplyHullDimensions();
 }
 
@@ -52,6 +67,10 @@ void APharaonAttackBoat::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
 	ApplyHullDimensions();
+	// Art-pack hull, fitted over the collision box (never loads on the CDO; the
+	// scaled cube from ApplyHullDimensions stays wherever the pack is absent).
+	PharaonMeshFit::ApplyFitted(HullMesh, BoatMeshOverride, HullHalfExtent, FVector::ZeroVector,
+		BoatMeshRelativeRotation);
 }
 
 void APharaonAttackBoat::ApplyHullDimensions()
@@ -62,7 +81,7 @@ void APharaonAttackBoat::ApplyHullDimensions()
 		Hull->Density = HullDensity;
 		Hull->Friction = 0.4f;
 	}
-	if (HullMesh)
+	if (HullMesh && HullMesh->GetStaticMesh() != nullptr)
 	{
 		HullMesh->SetRelativeScale3D(HullHalfExtent * 2.0 / 100.0);
 	}
@@ -74,6 +93,8 @@ void APharaonAttackBoat::ConfigureBuoyancy()
 	{
 		return;
 	}
+	// Ride the rendered waves where a WaterBody exists; analytic plane otherwise.
+	Buoyancy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody;
 	Buoyancy->WaterLevelZ = WaterLevelZ;
 	Buoyancy->FluidDensity = FluidDensity;
 	Buoyancy->AutoSampleGrid = FIntPoint(3, 2);
@@ -87,6 +108,10 @@ void APharaonAttackBoat::BeginPlay()
 	Super::BeginPlay();
 	ApplyHullDimensions();
 	ConfigureBuoyancy();
+	// Re-fit after ApplyHullDimensions: its placeholder rescale must not stick
+	// to a fitted art mesh (last writer wins, and the fit is idempotent).
+	PharaonMeshFit::ApplyFitted(HullMesh, BoatMeshOverride, HullHalfExtent, FVector::ZeroVector,
+		BoatMeshRelativeRotation);
 
 	if (!TargetShip)
 	{
@@ -124,8 +149,14 @@ void APharaonAttackBoat::UpdateSeek(float DeltaSeconds)
 		return;
 	}
 
-	// Fire any blast latched during the last step's contact dispatch first, from
-	// out here where the world is not stepping.
+	// Consume latches from the last step's contact dispatch first, from out here
+	// where the world is not stepping. Shatter beats blast: a round arriving in
+	// the same instant as the ram is a last-second kinetic save.
+	if (bShatterPending)
+	{
+		ShatterFromImpact(PendingShatterLocation, PendingShatterVelocity);
+		return; // ShatterFromImpact() destroys us.
+	}
 	if (bBlastPending)
 	{
 		Detonate();
@@ -200,7 +231,28 @@ void APharaonAttackBoat::UpdateSeek(float DeltaSeconds)
 
 void APharaonAttackBoat::HandleContactBegin(AActor* OtherActor, USceneComponent* /*OtherComponent*/)
 {
-	if (bBlastPending || bDeadInTheWater)
+	// Round shot first: a hard-enough hit tears the skiff apart no matter its
+	// seek state (even a capsized hulk splinters). Latched, not executed — this
+	// runs during contact dispatch, inside the subsystem's event routing.
+	if (!bShatterPending)
+	{
+		if (const APharaonCannonball* Ball = Cast<APharaonCannonball>(OtherActor))
+		{
+			// Pre-step momentum: by contact-dispatch time the solver has already
+			// spent the round's speed on this very hit (see GetImpactMomentum).
+			if (Ball->GetImpactMomentum() >= ShatterMomentumThreshold)
+			{
+				bShatterPending = true;
+				PendingShatterLocation = Ball->GetActorLocation();
+				PendingShatterVelocity = (Ball->Body && Ball->Body->HasValidBody())
+					? Ball->Body->GetLinearVelocity()
+					: FVector::ZeroVector;
+			}
+			return; // a soft ball tap is just a shove; never arms the ram charge
+		}
+	}
+
+	if (bBlastPending || bShatterPending || bDeadInTheWater)
 	{
 		return;
 	}
@@ -267,6 +319,108 @@ void APharaonAttackBoat::Detonate()
 			const float Falloff = FMath::Clamp(1.0f - float(Dist / BlastRadius), 0.0f, 1.0f);
 			const FVector RadialN = Radial / Dist;
 			OtherBody->AddImpulse(RadialN * (BlastRadialImpulse * Falloff), true);
+		}
+	}
+
+	Destroy();
+}
+
+void APharaonAttackBoat::ShatterFromImpact(const FVector& ImpactLocation, const FVector& ImpactVelocity)
+{
+	bShatterPending = false;
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		Destroy();
+		return;
+	}
+
+	const FVector Center = GetActorLocation();
+	const FVector SkiffVel = (Body && Body->HasValidBody()) ? Body->GetLinearVelocity() : FVector::ZeroVector;
+	// Timber sprays down the shot line; fall back to hit->hull when the round
+	// arrived with no recorded velocity (test setups, point-blank spawns).
+	FVector Along = ImpactVelocity.GetSafeNormal();
+	if (Along.IsNearlyZero())
+	{
+		Along = (Center - ImpactLocation).GetSafeNormal();
+	}
+
+	UE_LOG(LogPharaon, Warning, TEXT("HOSTILE SKIFF SHATTERED BY ROUND SHOT - TIMBER ON THE WATER"));
+
+	const int32 NumMeshes = DebrisMeshes.Num();
+	for (int32 i = 0; i < DebrisPlankCount; ++i)
+	{
+		// Deterministic fan: planks leave on evenly spaced bearings with staggered
+		// heights (no RNG — the whole demo replays bit-exact), each aligned
+		// long-axis along its own bearing so the wreck reads as torn planking.
+		const double Ang = 2.0 * PI * double(i) / double(FMath::Max(DebrisPlankCount, 1));
+		const FVector RadialN(FMath::Cos(Ang), FMath::Sin(Ang), 0.0);
+		const FVector SpawnPos = Center + RadialN * (HullHalfExtent.X * 0.5) + FVector(0.0, 0.0, 40.0 + 14.0 * i);
+		const FRotator SpawnRot(0.0, FMath::RadiansToDegrees(Ang), 0.0);
+		const FTransform Xf(SpawnRot, SpawnPos);
+
+		ABox3DBodyActor* Plank = World->SpawnActorDeferred<ABox3DBodyActor>(ABox3DBodyActor::StaticClass(), Xf);
+		if (!Plank)
+		{
+			continue;
+		}
+		UBox3DBodyComponent* PlankBody = Plank->GetBodyComponent();
+		PlankBody->BodyType = EBox3DBodyType::Dynamic;
+		PlankBody->bEnableSleep = true;
+		PlankBody->InitialLinearVelocity =
+			SkiffVel + RadialN * DebrisScatterSpeed + Along * (DebrisScatterSpeed * 0.5) + FVector(0.0, 0.0, 150.0);
+		// Alternating end-over-end tumble (rad/s), purely cosmetic chaos.
+		PlankBody->InitialAngularVelocity = FVector(0.0, 0.0, (i % 2 == 0) ? 2.5 : -2.5);
+
+		bool bFitted = false;
+		if (NumMeshes > 0)
+		{
+			bFitted = PharaonMeshFit::ApplyFitted(Plank->GetMeshComponent(), DebrisMeshes[i % NumMeshes],
+				DebrisPlankHalfExtent, FVector::ZeroVector);
+		}
+		if (!bFitted)
+		{
+			if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+			{
+				Plank->GetMeshComponent()->SetStaticMesh(Cube);
+			}
+			Plank->GetMeshComponent()->SetRelativeScale3D(DebrisPlankHalfExtent * 2.0 / 100.0);
+		}
+
+		UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Plank);
+		Shape->HalfExtent = DebrisPlankHalfExtent;
+		Shape->Density = DebrisDensity; // < water: every plank floats
+		Shape->Friction = 0.6f;
+		Shape->AttachToComponent(PlankBody, FAttachmentTransformRules::KeepRelativeTransform);
+		Shape->RegisterComponent();
+
+		UBox3DBuoyancyComponent* PlankBuoyancy = NewObject<UBox3DBuoyancyComponent>(Plank);
+		PlankBuoyancy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody; // analytic fallback when unbound
+		PlankBuoyancy->WaterLevelZ = WaterLevelZ;
+		PlankBuoyancy->FluidDensity = FluidDensity;
+		PlankBuoyancy->AutoSampleGrid = FIntPoint(2, 2);
+		PlankBuoyancy->LinearDragCoefficient = 900.0f;
+		PlankBuoyancy->AngularDragCoefficient = 350.0f;
+		PlankBuoyancy->RegisterComponent();
+
+		Plank->FinishSpawning(Xf);
+	}
+
+	// The reward bobbing in the wreckage: powder and timber for the Monte Cristo.
+	if (bDropSalvage)
+	{
+		const FTransform Xf(FQuat::Identity, Center + FVector(0.0, 0.0, 120.0));
+		APharaonSalvage* Cask = World->SpawnActorDeferred<APharaonSalvage>(APharaonSalvage::StaticClass(), Xf);
+		if (Cask)
+		{
+			Cask->WaterLevelZ = WaterLevelZ;
+			Cask->FluidDensity = FluidDensity;
+			Cask->TargetShip = Cast<APharaonShipPawn>(TargetShip.Get());
+			if (Cask->Body)
+			{
+				Cask->Body->InitialLinearVelocity = SkiffVel * 0.5;
+			}
+			Cask->FinishSpawning(Xf);
 		}
 	}
 
