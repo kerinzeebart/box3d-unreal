@@ -24,6 +24,19 @@ class UBox3DWorldSubsystem;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FBox3DContactSignature, AActor*, OtherActor, USceneComponent*, OtherComponent);
 
 /**
+ * Fired when a shape on this body collides with another shape faster than
+ * box3d.HitEventThreshold (m/s). Requires bEnableHitEvents on at least one of
+ * the two colliding shapes (this body's own opt-in is not required to RECEIVE
+ * the event, only for one side of the pair to have generated it).
+ *
+ * ImpactPoint is world space (cm). ImpactNormal is a unit direction, oriented
+ * per-listener so it always points away from THIS body and into the OTHER
+ * body, matching UE FHitResult::ImpactNormal intuition. ApproachSpeedCmS is
+ * always positive (closing speed, cm/s).
+ */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FBox3DHitSignature, AActor*, OtherActor, FVector, ImpactPoint, FVector, ImpactNormal, float, ApproachSpeedCmS);
+
+/**
  * Owns one Box3D rigid body. The driven component's world transform seeds the
  * body; after every fixed step the body's new pose is received via move events
  * and the driven component's transform is interpolated toward it on render
@@ -172,9 +185,18 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Box3D|Physics")
 	FBox3DContactSignature OnBox3DContactEnd;
 
+	/** A shape on this body collided with another shape above the hit speed
+	 *  threshold. See FBox3DHitSignature for the normal-direction contract. */
+	UPROPERTY(BlueprintAssignable, Category = "Box3D|Physics")
+	FBox3DHitSignature OnBox3DHit;
+
 	/** Fire the contact delegates. Called by the subsystem after a step (never
 	 *  mid-step); not for game code. */
 	void NotifyBox3DContact(bool bBegin, AActor* OtherActor, USceneComponent* OtherComponent);
+
+	/** Fire the hit delegate. Called by the subsystem after a step (never
+	 *  mid-step); not for game code. */
+	void NotifyBox3DHit(AActor* OtherActor, const FVector& ImpactPoint, const FVector& ImpactNormal, float ApproachSpeedCmS);
 
 	/** Registered by child shape components (or discovered at body creation). */
 	void AddShape(UBox3DShapeComponent* Shape);

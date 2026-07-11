@@ -428,3 +428,8 @@ void UBox3DBodyComponent::NotifyBox3DContact(bool bBegin, AActor* OtherActor, US
 		OnBox3DContactEnd.Broadcast(OtherActor, OtherComponent);
 	}
 }
+
+void UBox3DBodyComponent::NotifyBox3DHit(AActor* OtherActor, const FVector& ImpactPoint, const FVector& ImpactNormal, float ApproachSpeedCmS)
+{
+	OnBox3DHit.Broadcast(OtherActor, ImpactPoint, ImpactNormal, ApproachSpeedCmS);
+}

@@ -13,6 +13,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Box3DBodyComponent.h"
+#include "Box3DBoxShapeComponent.h"
+#include "Box3DHitTestListener.h"
+#include "Box3DSphereShapeComponent.h"
 #include "Box3DWorldSubsystem.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
@@ -116,6 +119,87 @@ bool FBox3DHitEventsOptInTest::RunTest(const FString& Parameters)
 		else
 		{
 			bOk &= TestTrue(TEXT("box3d.HitEventThreshold CVar is registered"), false);
+		}
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
+}
+
+// Task 1.2: subsystem hit-event dispatch to the OnBox3DHit Blueprint
+// delegate. A sphere with hit events enabled is dropped 2 m onto a static
+// ground slab; asserts the delegate fires with a plausible approach speed,
+// an impact point at the ground plane, and -- the functional handedness
+// check -- an impact normal pointing up for the falling sphere.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DHitEventFiresTest, "Box3D.Combat.HitEventFires", Box3DCombatTestFlags)
+bool FBox3DHitEventFiresTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("Box3DHitEventFiresTest"));
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->GetWorldSettings()->NotifyBeginPlay();
+	World->GetWorldSettings()->NotifyMatchStarted();
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+			return false;
+		}
+
+		// Static ground slab: half-extent (5000,5000,50) at Z=-50 -> top surface at Z=0.
+		AActor* GroundActor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* GroundBody = NewObject<UBox3DBodyComponent>(GroundActor);
+		GroundActor->SetRootComponent(GroundBody);
+		GroundBody->BodyType = EBox3DBodyType::Static;
+		GroundBody->SetWorldLocation(FVector(0, 0, -50.0));
+		GroundBody->RegisterComponent();
+		UBox3DBoxShapeComponent* Slab = NewObject<UBox3DBoxShapeComponent>(GroundActor);
+		Slab->HalfExtent = FVector(5000.0, 5000.0, 50.0);
+		Slab->AttachToComponent(GroundBody, FAttachmentTransformRules::KeepRelativeTransform);
+		Slab->RegisterComponent();
+
+		// Dynamic sphere, radius 50 cm, hit events on. Center starts at
+		// Z = radius + 200 cm so it falls exactly 2 m before its surface
+		// touches the ground plane at Z=0.
+		AActor* SphereActor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* SphereBody = NewObject<UBox3DBodyComponent>(SphereActor);
+		SphereActor->SetRootComponent(SphereBody);
+		SphereBody->BodyType = EBox3DBodyType::Dynamic;
+		SphereBody->SetWorldLocation(FVector(0, 0, 250.0));
+		SphereBody->RegisterComponent();
+		UBox3DSphereShapeComponent* Sphere = NewObject<UBox3DSphereShapeComponent>(SphereActor);
+		Sphere->Radius = 50.0f;
+		Sphere->bEnableHitEvents = true;
+		Sphere->AttachToComponent(SphereBody, FAttachmentTransformRules::KeepRelativeTransform);
+		Sphere->RegisterComponent();
+
+		UBox3DHitTestListener* Listener = NewObject<UBox3DHitTestListener>();
+		SphereBody->OnBox3DHit.AddDynamic(Listener, &UBox3DHitTestListener::OnHit);
+
+		// Fall distance covers ~200 cm at ~980 cm/s^2 in well under a second;
+		// step up to 3 s of sim time and stop early once the delegate fires.
+		for (int32 Step = 0; Step < 180 && Listener->HitCount == 0; ++Step)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		bOk &= TestTrue(TEXT("OnBox3DHit fired at least once"), Listener->HitCount >= 1);
+		if (Listener->HitCount >= 1)
+		{
+			// sqrt(2 * 9.81 m/s^2 * 2 m) = 6.264 m/s = 626.4 cm/s, +/-20%.
+			bOk &= TestTrue(TEXT("ApproachSpeedCmS within 20% of sqrt(2*g*2m)"),
+				FMath::IsNearlyEqual(Listener->LastApproachSpeedCmS, 626.4f, 626.4f * 0.2f));
+			bOk &= TestTrue(TEXT("ImpactPoint.Z within 10 cm of the ground plane"),
+				FMath::Abs(Listener->LastImpactPoint.Z) < 10.0);
+			bOk &= TestTrue(TEXT("ImpactNormal points up for the falling sphere (handedness check)"),
+				Listener->LastImpactNormal.Z > 0.9);
+			bOk &= TestTrue(TEXT("OtherActor resolves to the ground actor"), Listener->LastOtherActor.Get() == GroundActor);
 		}
 	}
 

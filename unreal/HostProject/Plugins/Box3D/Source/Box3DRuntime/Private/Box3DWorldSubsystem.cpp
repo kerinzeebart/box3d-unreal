@@ -224,6 +224,27 @@ void UBox3DWorldSubsystem::DispatchContactEvents()
 		if (IsValid(A)) { A->NotifyBox3DContact(false, IsValid(B) ? B->GetOwner() : nullptr, B); }
 		if (IsValid(B)) { B->NotifyBox3DContact(false, IsValid(A) ? A->GetOwner() : nullptr, A); }
 	}
+
+	// Hit events: same shape->component resolution and mid-dispatch-destroy
+	// guard as begin/end above. b3ContactHitEvent.normal points from shape A
+	// to shape B; body B (the shape passed second into the collision, e.g.
+	// the sphere in a hull-vs-sphere pair) receives it unchanged, body A
+	// receives the negation, so each listener's ImpactNormal points away
+	// from the OTHER body and into itself -- e.g. a falling sphere's own hit
+	// normal points up, away from the ground it landed on (see
+	// FBox3DHitSignature doc comment; verified by the handedness assertion
+	// in Box3D.Combat.HitEventFires).
+	for (int32 i = 0; i < Events.hitCount; ++i)
+	{
+		const b3ContactHitEvent& Hit = Events.hitEvents[i];
+		UBox3DBodyComponent* A = ResolveBodyComponent(Hit.shapeIdA);
+		UBox3DBodyComponent* B = ResolveBodyComponent(Hit.shapeIdB);
+		const FVector ImpactPoint = Box3DMath::ToUEPos(Hit.point);
+		const FVector NormalAtoB = Box3DMath::ToUEDirection(Hit.normal);
+		const float ApproachSpeedCmS = Hit.approachSpeed * 100.0f;
+		if (IsValid(A)) { A->NotifyBox3DHit(IsValid(B) ? B->GetOwner() : nullptr, ImpactPoint, -NormalAtoB, ApproachSpeedCmS); }
+		if (IsValid(B)) { B->NotifyBox3DHit(IsValid(A) ? A->GetOwner() : nullptr, ImpactPoint, NormalAtoB, ApproachSpeedCmS); }
+	}
 }
 
 UBox3DBodyComponent* UBox3DWorldSubsystem::ResolveBodyComponent(b3ShapeId ShapeId) const
