@@ -42,6 +42,11 @@ static TAutoConsoleVariable<bool> CVarBox3DDebugDraw(
 	false,
 	TEXT("Draw Box3D debug data (joints, per-shape bounds, contacts) as one-frame debug lines."));
 
+static TAutoConsoleVariable<float> CVarBox3DHitEventThreshold(
+	TEXT("box3d.HitEventThreshold"),
+	1.0f,
+	TEXT("Collision speed (m/s) above which a shape with hit events enabled generates a b3ContactHitEvent. Read at world creation."));
+
 void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
@@ -58,6 +63,8 @@ void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 	WorldId = b3CreateWorld(&WorldDef);
 	checkf(b3World_IsValid(WorldId), TEXT("b3CreateWorld failed (128-world limit reached?)"));
+
+	b3World_SetHitEventThreshold(WorldId, CVarBox3DHitEventThreshold.GetValueOnGameThread());
 
 	UE_LOG(LogBox3D, Log, TEXT("Box3D world created for %s (%.0f Hz, %d substeps, workers=%u, worlds alive=%d)"),
 		*GetWorld()->GetName(), 1.0f / FixedTimeStep, SubStepCount, WorldDef.workerCount, b3GetWorldCount());

@@ -83,6 +83,14 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D")
 	FVector InitialAngularVelocity = FVector::ZeroVector;
 
+	/** Generate b3ContactHitEvents for this body's auto-derived shape (the
+	 *  no-shape-children path; see class comment). Explicit
+	 *  UBox3DShapeComponent children have their own bEnableHitEvents instead.
+	 *  Only applies to kinematic and dynamic bodies. Dispatch of the
+	 *  resulting events to Blueprint is not implemented yet (a later task). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Physics")
+	bool bEnableHitEvents = false;
+
 	b3BodyId GetBodyId() const { return BodyId; }
 	bool HasValidBody() const;
 
@@ -148,6 +156,12 @@ public:
 	/** Body mass in kg; 0 for static or invalid bodies. */
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
 	float GetBodyMass() const;
+
+	/** Enable/disable hit events live on every shape currently on this body
+	 *  (auto-derived and explicit children alike) and mirror the new value
+	 *  onto bEnableHitEvents. No-op on an invalid body. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Physics")
+	void SetHitEventsEnabled(bool bEnabled);
 
 	/** A shape on this body started touching another body's shape (both shapes
 	 *  need bContactEvents). */

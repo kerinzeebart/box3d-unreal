@@ -266,7 +266,8 @@ bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
 	const FVector HalfExtentUE = Bounds.GetExtent() * Scale;
 	const FVector CenterUE = Bounds.GetCenter() * Scale;
 
-	const b3ShapeDef Def = b3DefaultShapeDef();
+	b3ShapeDef Def = b3DefaultShapeDef();
+	Def.enableHitEvents = bEnableHitEvents;
 	const b3BoxHull Hull = b3MakeBoxHull(
 		float(HalfExtentUE.X * Box3DMath::UEToMeters),
 		float(HalfExtentUE.Y * Box3DMath::UEToMeters),
@@ -389,6 +390,29 @@ float UBox3DBodyComponent::GetBodyMass() const
 {
 	if (!HasValidBody()) { return 0.0f; }
 	return b3Body_GetMass(BodyId);
+}
+
+void UBox3DBodyComponent::SetHitEventsEnabled(bool bEnabled)
+{
+	bEnableHitEvents = bEnabled;
+	if (!HasValidBody()) { return; }
+	BOX3D_ASSERT_NOT_STEPPING();
+
+	const int32 ShapeCount = b3Body_GetShapeCount(BodyId);
+	if (ShapeCount <= 0)
+	{
+		return;
+	}
+	TArray<b3ShapeId> ShapeIds;
+	ShapeIds.SetNumUninitialized(ShapeCount);
+	const int32 Written = b3Body_GetShapes(BodyId, ShapeIds.GetData(), ShapeCount);
+	for (int32 i = 0; i < Written; ++i)
+	{
+		if (b3Shape_IsValid(ShapeIds[i]))
+		{
+			b3Shape_EnableHitEvents(ShapeIds[i], bEnabled);
+		}
+	}
 }
 
 #undef BOX3D_ASSERT_NOT_STEPPING

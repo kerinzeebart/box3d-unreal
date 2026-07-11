@@ -40,6 +40,7 @@ b3ShapeDef UBox3DShapeComponent::MakeShapeDef() const
 	Def.baseMaterial.friction = Friction;
 	Def.baseMaterial.restitution = Restitution;
 	Def.enableContactEvents = bContactEvents;
+	Def.enableHitEvents = bEnableHitEvents;
 	return Def;
 }
 

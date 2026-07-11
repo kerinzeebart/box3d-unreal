@@ -40,6 +40,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D")
 	bool bContactEvents = false;
 
+	/** Generate a b3ContactHitEvent when this shape collides above the
+	 *  world's box3d.HitEventThreshold speed. Only applies to kinematic and
+	 *  dynamic bodies; ignored for sensors. Dispatch of the resulting events
+	 *  to Blueprint is not implemented yet (a later task). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Physics")
+	bool bEnableHitEvents = false;
+
 	/** The body this shape was added to, if any. */
 	UBox3DBodyComponent* GetOwningBody() const { return OwningBody; }
 
