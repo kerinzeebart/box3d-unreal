@@ -30,8 +30,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FBox3DContactSignature, AActor*, Ot
  * the event, only for one side of the pair to have generated it).
  *
  * ImpactPoint is world space (cm). ImpactNormal is a unit direction, oriented
- * per-listener so it always points away from THIS body and into the OTHER
- * body, matching UE FHitResult::ImpactNormal intuition. ApproachSpeedCmS is
+ * per-listener so it always points away from the OTHER body and into THIS
+ * body — a falling sphere's own hit normal points up, away from the ground —
+ * matching UE FHitResult::ImpactNormal intuition. ApproachSpeedCmS is
  * always positive (closing speed, cm/s).
  */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FBox3DHitSignature, AActor*, OtherActor, FVector, ImpactPoint, FVector, ImpactNormal, float, ApproachSpeedCmS);
