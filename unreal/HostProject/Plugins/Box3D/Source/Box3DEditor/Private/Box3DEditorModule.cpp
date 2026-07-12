@@ -20,6 +20,7 @@
 #include "Editor.h"
 #include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Misc/FrameRate.h"
 #include "Modules/ModuleManager.h"
 #include "Recorder/TakeRecorderSubsystem.h"
 
@@ -98,6 +99,18 @@ private:
 
 		UTakeRecorderSubsystem* TakeRecorder = GEngine->GetEngineSubsystem<UTakeRecorderSubsystem>();
 		TakeRecorder->SetTargetSequence();
+
+		// Sim runs at a fixed 60 Hz (PLAN.md recording-quality rule); the
+		// default take frame rate is 24, which would let keys drift off the
+		// sim frames. UTakeRecorderSubsystem::SetFrameRate writes through to
+		// UTakeMetaData::SetFrameRate and UMovieScene::SetDisplayRate
+		// (TakeRecorderSubsystemImplementation.cpp), and TakeRecorder.cpp's
+		// asset-init path copies AssetMetaData->GetFrameRate() onto the
+		// finalized take's MovieScene, so setting it here (after
+		// SetTargetSequence has populated TakeMetaData/level sequence, before
+		// StartRecording) lands on the finalized take.
+		TakeRecorder->SetFrameRate(FFrameRate(60, 1));
+
 		TakeRecorder->ClearSources();
 		for (ABox3DBodyActor* BodyActor : Demo->GetBodyActors())
 		{
