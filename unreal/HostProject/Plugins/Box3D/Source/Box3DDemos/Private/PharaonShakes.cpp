@@ -51,12 +51,15 @@ UPharaonBreachShake::UPharaonBreachShake(const FObjectInitializer& ObjectInitial
 {
 	UPharaonShakePattern* Pattern =
 		ObjectInitializer.CreateDefaultSubobject<UPharaonShakePattern>(this, TEXT("BreachPattern"));
-	Pattern->LocAmplitude = 14.0f;
-	Pattern->RotAmplitude = 1.3f;
+	// Toned down from the first pass (14 cm / 1.3 deg) after playtest feedback:
+	// rotational shake on all three axes at that size read as "the camera goes
+	// all over the place" on every hit. A camera-system pass will revisit this.
+	Pattern->LocAmplitude = 4.0f;
+	Pattern->RotAmplitude = 0.3f;
 	Pattern->Frequency = 13.0f;
-	Pattern->Duration = 0.4f;      // sharp, ~0.4 s
+	Pattern->Duration = 0.35f;     // sharp, ~0.35 s
 	Pattern->BlendInTime = 0.02f;
-	Pattern->BlendOutTime = 0.28f;
+	Pattern->BlendOutTime = 0.22f;
 	SetRootShakePattern(Pattern);
 }
 
@@ -65,8 +68,9 @@ UPharaonFloodSwayShake::UPharaonFloodSwayShake(const FObjectInitializer& ObjectI
 {
 	UPharaonShakePattern* Pattern =
 		ObjectInitializer.CreateDefaultSubobject<UPharaonShakePattern>(this, TEXT("SwayPattern"));
-	Pattern->LocAmplitude = 3.5f;
-	Pattern->RotAmplitude = 0.4f;
+	// Kept gentle for the same playtest reason as the breach shake above.
+	Pattern->LocAmplitude = 2.0f;
+	Pattern->RotAmplitude = 0.2f;
 	Pattern->Frequency = 1.1f;
 	Pattern->Duration = 0.0f;      // infinite loop; stopped by the game mode
 	Pattern->BlendInTime = 0.8f;
