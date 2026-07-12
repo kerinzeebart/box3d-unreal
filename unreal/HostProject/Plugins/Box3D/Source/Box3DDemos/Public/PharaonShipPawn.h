@@ -478,8 +478,10 @@ public:
 	FVector GetHelipadWorldLocation() const;
 
 	/** Apply one fixed step of sail + rudder forces. Called from Tick; automation
-	 *  calls it directly (once per fixed step). */
-	void UpdateSail(float DeltaSeconds);
+	 *  calls it directly (once per fixed step). Virtual so an AI hull
+	 *  (APharaonEnemyShip) can inject its steering/firing on the SAME fixed-step
+	 *  entry point (never a separate Tick path). */
+	virtual void UpdateSail(float DeltaSeconds);
 
 	/** Spawn Count friction-stacked crate bodies resting on the deck between the
 	 *  castles. Crates carry buoyancy components so they float if they go
@@ -551,6 +553,22 @@ public:
 	/** Running total of the impulse magnitude the hull has absorbed (kg*cm/s). */
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Pharaon|Damage")
 	float HullDamage = 0.0f;
+
+	/** Combat-juice exaggeration of a RECEIVED projectile/ram hit. On top of the
+	 *  real momentum the solver already transfers through the contact, HandleHullHit
+	 *  dumps an extra impulse of magnitude
+	 *      (HitImpulseScale - 1) * MassProxyKg * ApproachSpeedCmS   [kg*cm/s]
+	 *  at the impact point, directed along +ImpactNormal — the FBox3DHitSignature
+	 *  normal points away from the impactor and INTO this hull (see its contract),
+	 *  i.e. the knock-back direction, so the hull visibly rocks/heels AWAY from the
+	 *  incoming round rather than being nudged into it. Off-centre application (the
+	 *  hit lands above/below the CoM) turns the extra impulse into emergent heel.
+	 *  MassProxyKg and ApproachSpeedCmS are both physically bounded, so the extra
+	 *  impulse is bounded and deterministic. HitImpulseScale = 1.0 means NO extra
+	 *  impulse (the pure Newtonian contact is left untouched); the [1.5, 2.5]
+	 *  band is the intended feel range. Values below 1.0 are treated as 1.0. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "1"))
+	float HitImpulseScale = 2.0f;
 
 	// --- Breach tiers (impact energy proxy = ApproachSpeedCmS) ----------------
 	// A hit slower than BreachSpeedSmall does no structural damage (fenders, wake

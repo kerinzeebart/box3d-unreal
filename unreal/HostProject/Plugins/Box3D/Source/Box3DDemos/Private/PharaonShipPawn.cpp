@@ -364,6 +364,22 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	const float MassProxyKg = ImpactorMassKg > 0.0f ? ImpactorMassKg : 100.0f;
 	ApplyHullDamage(MassProxyKg * ApproachSpeedCmS);
 
+	// Combat juice: on top of the solver's real contact impulse, dump an extra
+	// exaggeration impulse along +ImpactNormal (the knock-back direction — the
+	// hit event's normal points into THIS hull, away from the impactor) at the
+	// impact point, so the hull rocks/heels satisfyingly under fire. Bounded by
+	// mass * closing speed, deterministic; HitImpulseScale <= 1 is a no-op. Runs
+	// post-step (event dispatch), so this b3 call is outside a simulation step.
+	if (Body && HitImpulseScale > 1.0f)
+	{
+		const float ExtraImpulse = (HitImpulseScale - 1.0f) * MassProxyKg * ApproachSpeedCmS;
+		const FVector KnockDir = ImpactNormal.GetSafeNormal();
+		if (ExtraImpulse > 0.0f && !KnockDir.IsNearlyZero())
+		{
+			Body->AddImpulseAtLocation(KnockDir * ExtraImpulse, ImpactPoint, true);
+		}
+	}
+
 	++HullBreachCount;
 	OnHullBreached.Broadcast(ImpactPoint, Tier, bBelowWaterline);
 

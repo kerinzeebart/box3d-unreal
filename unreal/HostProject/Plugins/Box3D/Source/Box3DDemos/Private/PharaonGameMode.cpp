@@ -3,14 +3,21 @@
 #include "PharaonGameMode.h"
 #include "PharaonLog.h"
 #include "PharaonAttackBoat.h"
+#include "PharaonEnemyShip.h"
+#include "PharaonShakes.h"
 #include "PharaonShipPawn.h"
 
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
+#include "Box3DFloodingComponent.h"
 
+#include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "TimerManager.h"
 
 APharaonGameMode::APharaonGameMode()
 {
@@ -21,6 +28,10 @@ APharaonGameMode::APharaonGameMode()
 	// PlayerStart, already possessed — an empty map with water becomes the game.
 	// (Ignored when the class is merely spawned as a runtime director.)
 	DefaultPawnClass = APharaonShipPawn::StaticClass();
+
+	// Combat-juice shakes default to the C++ shakes; artists swap them in the CDO.
+	BreachShakeClass = UPharaonBreachShake::StaticClass();
+	FloodSwayShakeClass = UPharaonFloodSwayShake::StaticClass();
 }
 
 void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
@@ -36,6 +47,9 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 		WaterLevelZ = Ship->WaterLevelZ;
 		FluidDensity = Ship->FluidDensity;
 		InitialCargoCount = Ship->GetDeckCargo().Num();
+		// Own-ship breaches kick the sharp camera shake (juice hook; AddUnique so a
+		// re-armed mission does not stack bindings).
+		Ship->OnHullBreached.AddUniqueDynamic(this, &APharaonGameMode::HandleOwnShipBreached);
 	}
 	bMissionActive = true;
 
@@ -74,6 +88,10 @@ void APharaonGameMode::Tick(float DeltaSeconds)
 	{
 		UpdateWaves(DeltaSeconds);
 	}
+
+	// Continuous flooding sway runs off the own-ship flood volume, independent of
+	// the wave state (she can be foundering during an Intermission too).
+	UpdateOwnShipFloodJuice();
 }
 
 void APharaonGameMode::EnterState(EPharaonMissionState NewState)
@@ -217,6 +235,101 @@ int32 APharaonGameMode::GetLiveHostileCount() const
 		}
 	}
 	return Live;
+}
+
+// --- Combat juice: camera shake + kill-shot slow-mo -------------------------
+
+APlayerCameraManager* APharaonGameMode::GetOwnCameraManager() const
+{
+	const UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	return PC ? PC->PlayerCameraManager : nullptr;
+}
+
+void APharaonGameMode::RegisterEnemyShip(APharaonEnemyShip* Enemy)
+{
+	if (!Enemy || !Enemy->Flooding)
+	{
+		return;
+	}
+	// The enemy's flooding crosses 0.5 capacity => she is going down => kill shot.
+	Enemy->Flooding->OnSinkingStateChanged.AddUniqueDynamic(this, &APharaonGameMode::HandleEnemySinking);
+	UE_LOG(LogPharaon, Log, TEXT("MONTE CRISTO FIRE CONTROL: HOSTILE MAN-O-WAR MARKED FOR THE KILL-SHOT DIRECTOR"));
+}
+
+void APharaonGameMode::HandleOwnShipBreached(FVector /*WorldPoint*/, int32 /*Tier*/, bool /*bBelowWaterline*/)
+{
+	if (!BreachShakeClass)
+	{
+		return;
+	}
+	if (APlayerCameraManager* CM = GetOwnCameraManager())
+	{
+		CM->StartCameraShake(BreachShakeClass, BreachShakeScale);
+	}
+}
+
+void APharaonGameMode::HandleEnemySinking(bool bSinking)
+{
+	if (!bSinking)
+	{
+		return; // only the crossing INTO sinking triggers the kill shot
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// Slow the whole world for the kill shot. Because SetGlobalTimeDilation scales
+	// the engine DeltaTime that feeds UBox3DWorldSubsystem's fixed-step
+	// accumulator, the SIM slows coherently with the render — it stays
+	// deterministic in SIM time (fewer fixed steps per real second, each identical).
+	UGameplayStatics::SetGlobalTimeDilation(World, SlowMoDilation);
+	UE_LOG(LogPharaon, Warning, TEXT("MONTE CRISTO: HOSTILE MAN-O-WAR IS GOING DOWN - KILL SHOT, TIME AT %.0f%%"),
+		SlowMoDilation * 100.0f);
+
+	// Restore after SlowMoRealSeconds of REAL time. Timers run on dilated world
+	// time, so schedule for (real * dilation) world-seconds to land at real time.
+	const float WorldDelay = FMath::Max(KINDA_SMALL_NUMBER, SlowMoRealSeconds * SlowMoDilation);
+	World->GetTimerManager().SetTimer(SlowMoTimerHandle, this, &APharaonGameMode::RestoreTimeDilation, WorldDelay, false);
+}
+
+void APharaonGameMode::RestoreTimeDilation()
+{
+	if (UWorld* World = GetWorld())
+	{
+		UGameplayStatics::SetGlobalTimeDilation(World, 1.0f);
+	}
+}
+
+void APharaonGameMode::UpdateOwnShipFloodJuice()
+{
+	if (!Ship || !Ship->Flooding)
+	{
+		return;
+	}
+	const bool bFlooding = Ship->Flooding->GetTotalFloodedLiters() > FloodSwayLitersThreshold;
+	APlayerCameraManager* CM = GetOwnCameraManager();
+
+	if (bFlooding && !bSwayActive)
+	{
+		if (CM && FloodSwayShakeClass)
+		{
+			FloodSwayInstance = CM->StartCameraShake(FloodSwayShakeClass, 1.0f);
+		}
+		bSwayActive = true;
+	}
+	else if (!bFlooding && bSwayActive)
+	{
+		if (CM && FloodSwayInstance)
+		{
+			CM->StopCameraShake(FloodSwayInstance, /*bImmediately*/ false);
+		}
+		FloodSwayInstance = nullptr;
+		bSwayActive = false;
+	}
 }
 
 int32 APharaonGameMode::CountOverboardCargo() const

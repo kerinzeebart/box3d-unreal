@@ -32,3 +32,25 @@ public:
 		bLastBelowWaterline = bBelowWaterline;
 	}
 };
+
+/**
+ * Test-only sink for UBox3DFloodingComponent::OnSinkingStateChanged. Records
+ * whether the hull has crossed into the sinking state and how many times the
+ * state flipped. Used by Box3D.Pharaon.EnemyShipSinksAfterBroadsides.
+ */
+UCLASS()
+class UPharaonSinkListener : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	bool bSinking = false;
+	int32 StateChanges = 0;
+
+	UFUNCTION()
+	void OnSinkStateChanged(bool bInSinking)
+	{
+		bSinking = bInSinking;
+		++StateChanges;
+	}
+};
