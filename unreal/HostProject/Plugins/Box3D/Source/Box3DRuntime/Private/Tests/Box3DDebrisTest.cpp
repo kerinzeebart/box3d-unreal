@@ -280,4 +280,62 @@ bool FBox3DDebrisFloatsWhenEnabledTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// A moving, spatially varying provider replaces the flat fallback per chunk.
+// After several seconds the floating chunks must converge on the provider's
+// current surface, proving the pool pulls wave height on the deterministic clock.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DDebrisTracksWaveSurfaceTest, "Box3D.Combat.DebrisTracksWaveSurface", Box3DDebrisTestFlags)
+bool FBox3DDebrisTracksWaveSurfaceTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeStartedWorld(TEXT("Box3DDebrisTracksWaveSurfaceTest"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			TearDownWorld(World);
+			return false;
+		}
+
+		constexpr int32 PoolSize = 6;
+		constexpr double BaseZ = 500.0;
+		int32 ProviderCalls = 0;
+		UBox3DDebrisPoolComponent* Pool = MakePool(World, PoolSize);
+		Pool->bFloatDebris = true;
+		Pool->FloatWaterZ = -5000.0f; // deliberately wrong: provider must win
+		Pool->LifeSeconds = 20.0f;
+		Pool->FloatSurfaceProvider = [&ProviderCalls](const FVector& P, float SimTime)
+		{
+			++ProviderCalls;
+			return BaseZ + 45.0 * FMath::Sin(0.01 * P.X + 1.25 * double(SimTime));
+		};
+
+		Pool->SpawnBurst(FVector(0.0, 0.0, BaseZ + 100.0), FVector::UpVector, FVector::ZeroVector, PoolSize);
+		for (int32 Step = 0; Step < 360; ++Step)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		const double SimTime = Subsystem->GetSimTimeSeconds();
+		int32 NearSurface = 0;
+		for (TActorIterator<ABox3DBodyActor> It(World); It; ++It)
+		{
+			const FVector P = It->GetActorLocation();
+			if (P.Z < BaseZ - 10000.0)
+			{
+				continue;
+			}
+			const double SurfaceZ = BaseZ + 45.0 * FMath::Sin(0.01 * P.X + 1.25 * SimTime);
+			if (FMath::Abs(P.Z - SurfaceZ) < 220.0)
+			{
+				++NearSurface;
+			}
+		}
+
+		bOk &= TestTrue(TEXT("Wave surface provider was queried per fixed step"), ProviderCalls >= PoolSize * 300);
+		bOk &= TestEqual(TEXT("Every floating chunk tracks the provider surface"), NearSurface, PoolSize);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

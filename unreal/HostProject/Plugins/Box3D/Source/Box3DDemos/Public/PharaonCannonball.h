@@ -79,6 +79,21 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot")
 	float WaterLevelZ = 0.0f;
 
+	/** Optional C++ surface query supplied by the firing ship. It mirrors the
+	 *  ship/debris pull model so splash detection uses the same Gerstner surface
+	 *  and deterministic simulation clock as buoyancy. WaterLevelZ is the fallback. */
+	TFunction<double(const FVector& WorldLocation, float SimTimeSeconds)> WaterSurfaceProvider;
+
+	/** Showcase-only one-shot ripple actor spawned when the round crosses the
+	 *  water surface downward. Null-safe: HostProject/CI has no pack and spawns
+	 *  nothing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot|Splash")
+	TSoftClassPtr<AActor> SplashActorClass;
+
+	/** Backstop lifetime for a spawned ripple actor, seconds. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot|Splash", meta = (ClampMin = "0.1"))
+	float SplashLifeSeconds = 3.0f;
+
 	/** Depth below the waterline at which a sunk round despawns, cm. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot", meta = (ClampMin = "0"))
 	float DespawnDepthBelowWater = 1500.0f;
@@ -113,8 +128,16 @@ protected:
 private:
 	void ApplyShotSetup();
 	void HandlePreStep(class UBox3DWorldSubsystem& InSubsystem, int64 StepIndex);
+	double GetCurrentWaterSurfaceZ() const;
+	void SpawnWaterSplash(double SurfaceZ);
 
 	FDelegateHandle PreStepHandle;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UClass> ResolvedSplashClass;
+
 	float MomentumIntoStep = 0.0f;
 	float LifeSeconds = 0.0f;
+	bool bWasAboveWater = true;
+	bool bSplashSpawned = false;
 };

@@ -11,6 +11,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Misc/PackageName.h"
 #include "UObject/ConstructorHelpers.h"
 
 APharaonCannonball::APharaonCannonball()
@@ -44,6 +45,8 @@ APharaonCannonball::APharaonCannonball()
 	// Showcase art (loads only where the pack exists; see PharaonMeshFit).
 	ShotMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
 		TEXT("/Game/PharaonAssets/Meshes/Props/SM_Pirate_Cannon_Ball_00.SM_Pirate_Cannon_Ball_00")));
+	SplashActorClass = TSoftClassPtr<AActor>(FSoftObjectPath(
+		TEXT("/Game/CartoonWaterShader/Blueprints/CartoonWaterBlueprints/BP_WaterRipple_Ocean.BP_WaterRipple_Ocean_C")));
 
 	ApplyShotSetup();
 }
@@ -80,6 +83,18 @@ void APharaonCannonball::ApplyShotSetup()
 void APharaonCannonball::BeginPlay()
 {
 	Super::BeginPlay();
+
+	// Resolve the optional showcase effect once, before the round reaches water.
+	// Package probing avoids missing-asset warnings in HostProject/CI.
+	if (!SplashActorClass.IsNull())
+	{
+		const FString PackageName = SplashActorClass.ToSoftObjectPath().GetLongPackageName();
+		if (!PackageName.IsEmpty() && FPackageName::DoesPackageExist(PackageName))
+		{
+			ResolvedSplashClass = SplashActorClass.LoadSynchronous();
+		}
+	}
+	bWasAboveWater = GetActorLocation().Z > GetCurrentWaterSurfaceZ();
 
 	// Seed the pre-step momentum from the launch velocity (the first contact can
 	// land before the first pre-step hook fires), then keep it fresh each step.
@@ -130,12 +145,51 @@ float APharaonCannonball::GetMomentum() const
 	return 0.0f;
 }
 
+double APharaonCannonball::GetCurrentWaterSurfaceZ() const
+{
+	float SimTime = 0.0f;
+	if (const UWorld* World = GetWorld())
+	{
+		if (const UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>())
+		{
+			SimTime = static_cast<float>(Subsystem->GetSimTimeSeconds());
+		}
+	}
+	return WaterSurfaceProvider
+		? WaterSurfaceProvider(GetActorLocation(), SimTime)
+		: static_cast<double>(WaterLevelZ);
+}
+
+void APharaonCannonball::SpawnWaterSplash(double SurfaceZ)
+{
+	UWorld* World = GetWorld();
+	if (!World || !ResolvedSplashClass)
+	{
+		return;
+	}
+	FVector SplashLocation = GetActorLocation();
+	SplashLocation.Z = SurfaceZ + 2.0;
+	if (AActor* Splash = World->SpawnActor<AActor>(ResolvedSplashClass, SplashLocation, FRotator::ZeroRotator))
+	{
+		Splash->SetLifeSpan(FMath::Max(SplashLifeSeconds, 0.1f));
+	}
+}
+
 void APharaonCannonball::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
 	LifeSeconds += DeltaSeconds;
-	const bool bSunk = GetActorLocation().Z < double(WaterLevelZ) - double(DespawnDepthBelowWater);
+	const double SurfaceZ = GetCurrentWaterSurfaceZ();
+	const bool bAboveWater = GetActorLocation().Z > SurfaceZ;
+	if (!bSplashSpawned && bWasAboveWater && !bAboveWater)
+	{
+		bSplashSpawned = true;
+		SpawnWaterSplash(SurfaceZ);
+	}
+	bWasAboveWater = bAboveWater;
+
+	const bool bSunk = GetActorLocation().Z < SurfaceZ - double(DespawnDepthBelowWater);
 	if (bSunk || LifeSeconds > MaxLifetimeSeconds)
 	{
 		Destroy();

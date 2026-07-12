@@ -451,11 +451,15 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 		// so they sink like the iron in a wooden wreck field (index-based, no RNG).
 		if (bFloatDebris && !ChunkSinks(i) && Chunk.Actor && Chunk.Body && Chunk.Body->HasValidBody())
 		{
-			const double CenterZ = Chunk.Actor->GetActorLocation().Z;
+			const FVector Center = Chunk.Actor->GetActorLocation();
+			const double CenterZ = Center.Z;
 			const double HalfZ = FMath::Max(1.0, Chunk.HalfExtent.Z);
-			// Submerged fraction of the chunk's vertical span below the water plane.
+			const double SurfaceZ = FloatSurfaceProvider
+				? FloatSurfaceProvider(Center, static_cast<float>(Now))
+				: static_cast<double>(FloatWaterZ);
+			// Submerged fraction of the chunk's vertical span below the local surface.
 			const double SubmergedFrac = FMath::Clamp(
-				(static_cast<double>(FloatWaterZ) - (CenterZ - HalfZ)) / (2.0 * HalfZ), 0.0, 1.0);
+				(SurfaceZ - (CenterZ - HalfZ)) / (2.0 * HalfZ), 0.0, 1.0);
 			if (SubmergedFrac > 0.0)
 			{
 				const float Mass = Chunk.Body->GetBodyMass();

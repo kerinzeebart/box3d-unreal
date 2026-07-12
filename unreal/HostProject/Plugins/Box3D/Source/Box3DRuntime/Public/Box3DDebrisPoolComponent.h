@@ -154,6 +154,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float")
 	float FloatWaterZ = 0.0f;
 
+	/** Optional C++ surface query used instead of FloatWaterZ. The owner supplies
+	 *  the same deterministic surface its hull buoyancy uses; the pool pulls a Z
+	 *  value per active chunk and fixed step so wreckage follows spatially varying
+	 *  waves without depending on Box3DWater. WorldLocation is UE world space (cm)
+	 *  and SimTimeSeconds is the Box3D simulation clock. */
+	TFunction<double(const FVector& WorldLocation, float SimTimeSeconds)> FloatSurfaceProvider;
+
 	/** Buoyancy strength as a multiple of the chunk's own weight at full submersion.
 	 *  1 = neutrally buoyant; >1 = the net up-force lifts it (wood). At 1.8 a fully
 	 *  submerged chunk settles at ~1/1.8 = 56% draft, so it rides the surface

@@ -219,7 +219,7 @@ APharaonShipPawn::APharaonShipPawn()
 	ShipMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
 		TEXT("/Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00.SM_ShipMainBody_00")));
 	CannonMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
-		TEXT("/Game/PharaonAssets/Meshes/Props/SM_Cannon_00.SM_Cannon_00")));
+		TEXT("/Game/Artillery/StaticMesh/Cannon/SM_MERGED_StaticMeshActor_UAID_18C04D9CA3AE0CCB01_2097149640.SM_MERGED_StaticMeshActor_UAID_18C04D9CA3AE0CCB01_2097149640")));
 
 	// --- Chase camera (NOT physics). Absolute rotation; Tick tracks heading
 	//     only so it ignores heel/pitch. ---
@@ -516,10 +516,24 @@ void APharaonShipPawn::BeginPlay()
 	if (Debris)
 	{
 		Debris->FloatWaterZ = FloatZ;
+		const TWeakObjectPtr<UBox3DBuoyancyComponent> WeakBuoyancy = Buoyancy;
+		Debris->FloatSurfaceProvider = [WeakBuoyancy, FloatZ](const FVector& WorldLocation, float SimTimeSeconds)
+		{
+			return WeakBuoyancy.IsValid()
+				? WeakBuoyancy->GetWaterSurfaceZ(WorldLocation, SimTimeSeconds)
+				: static_cast<double>(FloatZ);
+		};
 	}
 	if (HeavyDebris)
 	{
 		HeavyDebris->FloatWaterZ = FloatZ;
+		const TWeakObjectPtr<UBox3DBuoyancyComponent> WeakBuoyancy = Buoyancy;
+		HeavyDebris->FloatSurfaceProvider = [WeakBuoyancy, FloatZ](const FVector& WorldLocation, float SimTimeSeconds)
+		{
+			return WeakBuoyancy.IsValid()
+				? WeakBuoyancy->GetWaterSurfaceZ(WorldLocation, SimTimeSeconds)
+				: static_cast<double>(FloatZ);
+		};
 	}
 
 	// Hull hits (rounds, ramming skiffs) drive the breach/debris/flooding pipeline.
@@ -1026,9 +1040,16 @@ int32 APharaonShipPawn::FireSalvo(int32 Side, bool bBallistic, const FVector& Wo
 		{
 			break;
 		}
-		Ball->Radius = CannonBallRadius;
-		Ball->Density = CannonBallDensity;
-		Ball->WaterLevelZ = WaterLevelZ;
+			Ball->Radius = CannonBallRadius;
+			Ball->Density = CannonBallDensity;
+			Ball->WaterLevelZ = WaterLevelZ;
+			const TWeakObjectPtr<UBox3DBuoyancyComponent> WeakBuoyancy = Buoyancy;
+			Ball->WaterSurfaceProvider = [WeakBuoyancy, FallbackZ = WaterLevelZ](const FVector& P, float SimTime)
+			{
+				return WeakBuoyancy.IsValid()
+					? WeakBuoyancy->GetWaterSurfaceZ(P, SimTime)
+					: static_cast<double>(FallbackZ);
+			};
 		// Sim broadside leaves at muzzle speed relative to the SHIP (inherit her
 		// way). Aimed fire launches from the muzzle at rest so the ballistic
 		// solution lands where the player aimed regardless of the ship's motion.
@@ -1124,6 +1145,13 @@ bool APharaonShipPawn::FireOneGun(int32 Side, int32 GunIndex, const FVector& Muz
 	Ball->Radius = CannonBallRadius;
 	Ball->Density = CannonBallDensity;
 	Ball->WaterLevelZ = WaterLevelZ;
+	const TWeakObjectPtr<UBox3DBuoyancyComponent> WeakBuoyancy = Buoyancy;
+	Ball->WaterSurfaceProvider = [WeakBuoyancy, FallbackZ = WaterLevelZ](const FVector& P, float SimTime)
+	{
+		return WeakBuoyancy.IsValid()
+			? WeakBuoyancy->GetWaterSurfaceZ(P, SimTime)
+			: static_cast<double>(FallbackZ);
+	};
 	// Aimed fire launches from the muzzle at rest (no ship-velocity inherit) so the
 	// ballistic solution lands where the player aimed regardless of the ship's way.
 	Ball->Body->InitialLinearVelocity = Dir * MuzzleSpeedCmS;
