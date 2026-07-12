@@ -2,10 +2,11 @@
 
 #include "PharaonShipPawn.h"
 #include "PharaonCannonball.h"
-#include "PharaonImpactGlow.h"
+#include "PharaonDamageNumber.h"
 #include "PharaonLog.h"
 #include "PharaonMeshFit.h"
 #include "PharaonResourceComponent.h"
+#include "PharaonSalvage.h"
 
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
@@ -21,6 +22,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HAL/IConsoleManager.h"
@@ -233,8 +235,24 @@ APharaonShipPawn::APharaonShipPawn()
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	Camera->SetupAttachment(SpringArm, USpringArmComponent::SocketName);
 
+	CalibrateDeckPartLayout();
 	ApplyHullDimensions();
 	ApplyShipMesh();
+}
+
+void APharaonShipPawn::CalibrateDeckPartLayout()
+{
+	// Seat the deck parts ON the hull from the hull geometry constants, not magic
+	// numbers, so a resized hull carries them (and nothing floats off-hull at
+	// defaults). These stay EditAnywhere — this only sets the geometry-derived
+	// default, run once from the constructor (not OnConstruction, so editor nudges
+	// survive). The cosmetic deck guns already sit at GetGunportLocal.
+	//   Wheel : sterncastle deck centreline, base on the deck top.
+	WheelOffset = FVector(SterncastleCenter.X, 0.0,
+		SterncastleCenter.Z + SterncastleHalfExtent.Z);
+	//   Anchor: port bow flank (−Y beam), forward under the forecastle, just above
+	//   the resting waterline (body origin ~ the waterline for this hull).
+	AnchorOffset = FVector(ForecastleCenter.X, -KeelHalfExtent.Y, 200.0);
 }
 
 void APharaonShipPawn::OnConstruction(const FTransform& Transform)
@@ -458,6 +476,28 @@ void APharaonShipPawn::BeginPlay()
 	SailDetached.Init(false, NumSails);
 	DetachedSailActors.Init(nullptr, NumSails);
 	SailHinges.Reset();
+
+	// Deck-part hinge bookkeeping + salvage payout latch.
+	DeckPartHinges.Reset();
+	DanglingJointBreaks.Reset();
+	bPaidSinkingSalvage = false;
+
+	// Aimed-battery training state: one trained-aim slot per gun per side, initialised
+	// to the "as laid" outboard muzzle line so the guns visibly slew onto a target.
+	const int32 N = FMath::Max(NumGunsPerSide, 1);
+	TrainedDirLocal.Init(FVector::ZeroVector, 2 * N);
+	GunFiredThisVolley.Init(false, 2 * N);
+	const double ElevRad = FMath::DegreesToRadians(MuzzleElevationDegrees);
+	for (int32 Side : { -1, 1 })
+	{
+		bHasPendingTarget[Side > 0 ? 1 : 0] = false;
+		for (int32 g = 0; g < N; ++g)
+		{
+			TrainedDirLocal[GunSlot(Side, g)] =
+				FVector(0.0, double(Side) * FMath::Cos(ElevRad), FMath::Sin(ElevRad)).GetSafeNormal();
+		}
+	}
+
 	SpringArm->TargetArmLength = CameraDistance;
 	SpringArm->CameraLagSpeed = CameraLagSpeed;
 
@@ -487,6 +527,12 @@ void APharaonShipPawn::BeginPlay()
 	{
 		Body->OnBox3DHit.AddDynamic(this, &APharaonShipPawn::HandleHullHit);
 	}
+
+	// A ship that founders pays out salvage: bind her own flooding sink signal.
+	if (Flooding)
+	{
+		Flooding->OnSinkingStateChanged.AddDynamic(this, &APharaonShipPawn::HandleSinkingStateChanged);
+	}
 }
 
 void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS)
@@ -502,6 +548,17 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	if (SailHit != INDEX_NONE)
 	{
 		DetachSail(SailHit, ImpactNormal);
+		return;
+	}
+
+	// Direct WHEEL / ANCHOR hit next: those parts are OFF the damage ladder and shed
+	// only when a round lands ON them (impact inside the part's padded box). Knock the
+	// part onto its dangling hinge and book NOTHING on the hull, then bail — same
+	// contract as a sail strike.
+	const int32 DeckPartHit = DeckPartIndexAtLocalPoint(LocalPoint);
+	if (DeckPartHit != INDEX_NONE)
+	{
+		DetachDeckPart(DeckPartHit, ImpactNormal);
 		return;
 	}
 
@@ -611,11 +668,13 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	++HullBreachCount;
 	OnHullBreached.Broadcast(ImpactPoint, Tier, bBelowWaterline);
 
-	// Cosmetic world-anchored impact glow at the hit point (own + enemy hulls both
-	// route here). Pack-gated: absent the UIMaterialLab pack (CI) the spawn helper
-	// is a no-op, so nothing is created and the sim is untouched. NoCollision,
-	// engine-time fade — never interacts with the fixed-step physics.
-	SpawnImpactGlow(ImpactPoint, Tier);
+	// Floating combat damage number at the hit point (own + enemy hulls both route
+	// here). Integer = round(momentum proxy / 1e4) where the momentum proxy is the
+	// same mass * closing-speed the hull-damage meter books, so a bigger hit reads a
+	// bigger number; tier scales the text size too. Cosmetic: NoCollision, engine-time
+	// rise/fade — never interacts with the fixed-step physics.
+	const int32 DamageInt = FMath::RoundToInt(MassProxyKg * ApproachSpeedCmS / 1.0e4f);
+	SpawnDamageNumber(ImpactPoint, Tier, DamageInt);
 
 	UE_LOG(LogPharaon, Warning,
 		TEXT("MONTE CRISTO HOLED - TIER %d BREACH (%.0f cm2) AT %s, CLOSING %.0f cm/s, %s WATERLINE"),
@@ -656,6 +715,7 @@ void APharaonShipPawn::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	UpdateSail(DeltaSeconds);
 	UpdateCamera();
+	UpdateCannonAiming(); // cosmetic: point the deck guns at their trained aim
 }
 
 void APharaonShipPawn::UpdateSail(float DeltaSeconds)
@@ -673,6 +733,29 @@ void APharaonShipPawn::UpdateSail(float DeltaSeconds)
 	// Gun crews ram powder on the fixed step, same clock as everything else.
 	PortReloadRemaining = FMath::Max(0.0f, PortReloadRemaining - DeltaSeconds);
 	StarboardReloadRemaining = FMath::Max(0.0f, StarboardReloadRemaining - DeltaSeconds);
+
+	// Aimed battery: slew the designated guns onto their solution and ignite the ones
+	// that have come onto the bearing — all on this fixed step (deterministic).
+	UpdateCannonTraining(DeltaSeconds);
+
+	// Dangling deck parts: count down each hinged part's sim-clock life; when it runs
+	// out, break the joint so the part falls free (a 2nd direct hit frees it sooner).
+	for (int32 i = DanglingJointBreaks.Num() - 1; i >= 0; --i)
+	{
+		FDanglingJointBreak& B = DanglingJointBreaks[i];
+		UBox3DRevoluteJointComponent* Joint = B.Joint.Get();
+		if (!Joint || !Joint->HasValidJoint())
+		{
+			DanglingJointBreaks.RemoveAt(i); // already freed (2nd hit) or gone
+			continue;
+		}
+		B.SecondsRemaining -= DeltaSeconds;
+		if (B.SecondsRemaining <= 0.0f)
+		{
+			Joint->Detach();
+			DanglingJointBreaks.RemoveAt(i);
+		}
+	}
 
 	// Integrate the sheet: W trims in toward 1, S eases out toward 0, then holds.
 	if (FMath::Abs(SheetInput) > KINDA_SMALL_NUMBER)
@@ -977,8 +1060,215 @@ int32 APharaonShipPawn::FireBroadside(int32 Side)
 
 bool APharaonShipPawn::FireAtWorldLocation(FVector WorldTarget)
 {
+	// Designate, don't fire: the deck guns on the target's beam TRAIN onto the bearing
+	// over the next fixed steps (UpdateCannonTraining) and ignite as each comes onto
+	// its solution — "cannons take time to lay". Q/E broadsides still fire as laid.
+	if (!Body || !Body->HasValidBody())
+	{
+		return false;
+	}
 	const int32 Side = SelectFiringSide(WorldTarget);
-	return FireSalvo(Side, /*bBallistic*/ true, WorldTarget) > 0;
+	const int32 sb = (Side > 0) ? 1 : 0;
+	const int32 N = FMath::Max(NumGunsPerSide, 1);
+	if (GunFiredThisVolley.Num() < 2 * N)
+	{
+		GunFiredThisVolley.Init(false, 2 * N);
+	}
+	// A fresh designation (no volley in flight on this side) loads all its guns; a
+	// re-designation while a volley is already training only RETARGETS — it never
+	// re-loads already-fired guns, so it cannot double-spend ammo.
+	if (!bHasPendingTarget[sb])
+	{
+		for (int32 g = 0; g < N; ++g)
+		{
+			GunFiredThisVolley[GunSlot(Side, g)] = false;
+		}
+	}
+	PendingTarget[sb] = WorldTarget;
+	bHasPendingTarget[sb] = true;
+	return true;
+}
+
+int32 APharaonShipPawn::GunSlot(int32 Side, int32 GunIndex) const
+{
+	const int32 N = FMath::Max(NumGunsPerSide, 1);
+	return (Side > 0 ? N : 0) + FMath::Clamp(GunIndex, 0, N - 1);
+}
+
+bool APharaonShipPawn::FireOneGun(int32 Side, int32 GunIndex, const FVector& MuzzleDirWorld)
+{
+	UWorld* World = GetWorld();
+	if (!World || !Body || !Body->HasValidBody())
+	{
+		return false;
+	}
+	if (!Resources || !Resources->TryConsumeAmmo(1))
+	{
+		return false; // magazine dry
+	}
+	const FVector Dir = MuzzleDirWorld.GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		return false;
+	}
+
+	const FTransform BodyXf = GetActorTransform();
+	const FVector MuzzleWorld = BodyXf.TransformPosition(GetGunportLocal(GunIndex, Side));
+	const FTransform BallXf(FQuat::Identity, MuzzleWorld);
+	APharaonCannonball* Ball =
+		World->SpawnActorDeferred<APharaonCannonball>(APharaonCannonball::StaticClass(), BallXf);
+	if (!Ball)
+	{
+		return false;
+	}
+	Ball->Radius = CannonBallRadius;
+	Ball->Density = CannonBallDensity;
+	Ball->WaterLevelZ = WaterLevelZ;
+	// Aimed fire launches from the muzzle at rest (no ship-velocity inherit) so the
+	// ballistic solution lands where the player aimed regardless of the ship's way.
+	Ball->Body->InitialLinearVelocity = Dir * MuzzleSpeedCmS;
+	Ball->FinishSpawning(BallXf);
+
+	// Newton's third law: the hull absorbs the round's launch momentum at the gunport.
+	const float BallMomentum = Ball->ComputeMassKg() * MuzzleSpeedCmS;
+	Body->AddImpulseAtLocation(-Dir * BallMomentum, MuzzleWorld, true);
+	return true;
+}
+
+void APharaonShipPawn::UpdateCannonTraining(float DeltaSeconds)
+{
+	if (!Body || !Body->HasValidBody())
+	{
+		return;
+	}
+	const int32 N = FMath::Max(NumGunsPerSide, 1);
+	if (TrainedDirLocal.Num() < 2 * N || GunFiredThisVolley.Num() < 2 * N)
+	{
+		return; // not initialised (pre-BeginPlay)
+	}
+
+	const FTransform BodyXf = GetActorTransform();
+	const double MaxSlewDeg = double(CannonTrainRateDegPerS) * double(DeltaSeconds);
+
+	for (int32 Side : { -1, 1 })
+	{
+		const int32 sb = (Side > 0) ? 1 : 0;
+		if (!bHasPendingTarget[sb])
+		{
+			continue;
+		}
+		float& Reload = (Side > 0) ? StarboardReloadRemaining : PortReloadRemaining;
+
+		int32 PendingCount = 0;
+		int32 FiredCount = 0;
+		for (int32 g = 0; g < N; ++g)
+		{
+			const int32 Slot = GunSlot(Side, g);
+			const FVector MuzzleWorld = BodyXf.TransformPosition(GetGunportLocal(g, Side));
+			const FVector DesiredWorld = ComputeBallisticMuzzleDir(MuzzleWorld, PendingTarget[sb]);
+			FVector DesiredLocal = BodyXf.InverseTransformVectorNoScale(DesiredWorld).GetSafeNormal();
+			if (DesiredLocal.IsNearlyZero())
+			{
+				DesiredLocal = TrainedDirLocal[Slot];
+			}
+
+			// Slew the trained aim toward the solution by at most MaxSlewDeg this step.
+			FVector Trained = TrainedDirLocal[Slot].GetSafeNormal();
+			if (Trained.IsNearlyZero())
+			{
+				Trained = DesiredLocal;
+			}
+			const double CosAng = FMath::Clamp(double(FVector::DotProduct(Trained, DesiredLocal)), -1.0, 1.0);
+			const double AngDeg = FMath::RadiansToDegrees(FMath::Acos(CosAng));
+			if (AngDeg <= MaxSlewDeg || AngDeg < KINDA_SMALL_NUMBER)
+			{
+				Trained = DesiredLocal;
+			}
+			else
+			{
+				Trained = FMath::Lerp(Trained, DesiredLocal, MaxSlewDeg / AngDeg).GetSafeNormal();
+			}
+			TrainedDirLocal[Slot] = Trained;
+
+			if (GunFiredThisVolley[Slot])
+			{
+				++FiredCount;
+				continue;
+			}
+			++PendingCount;
+
+			// Ignite only when this gun is on the bearing AND its side has reloaded.
+			if (Reload <= 0.0f)
+			{
+				const double AimErr = FMath::RadiansToDegrees(
+					FMath::Acos(FMath::Clamp(double(FVector::DotProduct(Trained, DesiredLocal)), -1.0, 1.0)));
+				if (AimErr <= double(CannonFireAlignmentDeg))
+				{
+					const FVector TrainedWorld = BodyXf.TransformVectorNoScale(Trained).GetSafeNormal();
+					if (FireOneGun(Side, g, TrainedWorld))
+					{
+						GunFiredThisVolley[Slot] = true;
+						--PendingCount;
+						++FiredCount;
+					}
+				}
+			}
+		}
+
+		// Volley bookkeeping. When every gun has fired, arm the side's reload and clear
+		// the designation. If the magazine has run dry with guns still unfired, end the
+		// volley too (arming reload only if at least one round actually left).
+		if (PendingCount == 0)
+		{
+			Reload = BroadsideReloadSeconds;
+			bHasPendingTarget[sb] = false;
+		}
+		else if (Reload <= 0.0f && (!Resources || Resources->GetAmmo() <= 0))
+		{
+			if (FiredCount > 0)
+			{
+				Reload = BroadsideReloadSeconds;
+			}
+			bHasPendingTarget[sb] = false;
+		}
+	}
+}
+
+void APharaonShipPawn::UpdateCannonAiming()
+{
+	// Cosmetic only: rotate each deck-gun mesh to its trained aim. Reads the sim-
+	// advanced trained state, never writes it. CannonVisuals order matches GunSlot
+	// (port guns first, then starboard) — see RebuildCannonVisuals.
+	if (CannonVisuals.Num() == 0)
+	{
+		return;
+	}
+	const int32 N = FMath::Max(NumGunsPerSide, 1);
+	if (TrainedDirLocal.Num() < 2 * N)
+	{
+		return;
+	}
+	int32 Vis = 0;
+	for (int32 Side : { -1, 1 })
+	{
+		for (int32 g = 0; g < N && Vis < CannonVisuals.Num(); ++g, ++Vis)
+		{
+			UStaticMeshComponent* Gun = CannonVisuals[Vis];
+			if (!Gun)
+			{
+				continue;
+			}
+			const FVector AimLocal = TrainedDirLocal[GunSlot(Side, g)].GetSafeNormal();
+			if (AimLocal.IsNearlyZero())
+			{
+				continue;
+			}
+			// Barrel points along body +X after MakeFromX; compose the art's own axis
+			// correction (same convention as the fitted static placement).
+			const FQuat ComposedQ = FRotationMatrix::MakeFromX(AimLocal).ToQuat() * CannonMeshRelativeRotation.Quaternion();
+			Gun->SetRelativeRotation(ComposedQ);
+		}
+	}
 }
 
 FVector APharaonShipPawn::GetAimSideMuzzleCentroid(FVector WorldTarget) const
@@ -1196,43 +1486,40 @@ void APharaonShipPawn::UpdateDamageFractures()
 		return;
 	}
 	const int32 Crossed = FMath::FloorToInt(HullDamage / Step);
-	// Each newly crossed multiple detaches the next intact part in table order.
-	// The counter advances even when no parts remain, so re-crossing a passed
-	// threshold never re-fires.
+	// Each newly crossed multiple detaches the next intact MAST in table order. The
+	// wheel + anchor are OFF the ladder now (brief DECKPARTS §1) — they shed only on a
+	// direct hit — so the accumulated-damage path is masts-only. The counter advances
+	// even when no masts remain, so re-crossing a passed threshold never re-fires.
 	while (DamageFracturesTriggered < Crossed)
 	{
 		++DamageFracturesTriggered;
-		FractureNextIntactPart(/*bMastsOnly*/ false, FVector::ZeroVector);
+		FractureNextIntactPart(/*bMastsOnly*/ true, FVector::ZeroVector);
 	}
 }
 
-void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseDirCmS)
+FVector APharaonShipPawn::GetPartMountLocal(int32 PartIndex) const
 {
-	if (PartIndex < 0 || PartIndex >= NumShipParts)
+	// Body-local mount centre of a fracturable part, from its placement offset (0..2
+	// masts, 3 wheel, 4 anchor). Used for the deck-part direct-hit box + hinge pivot.
+	switch (PartIndex)
 	{
-		return;
+	case 0: return ForeMastOffset;
+	case 1: return MizzenMastOffset; // table order: 1 = mizzen
+	case 2: return MainMastOffset;   // table order: 2 = main
+	case 3: return WheelOffset;
+	case 4: return AnchorOffset;
+	default: return FVector::ZeroVector;
 	}
-	// Lazy-size the state (FractureShipPart may be driven directly by tests before
-	// or independent of BeginPlay).
-	if (PartFractured.Num() < NumShipParts)
-	{
-		PartFractured.Init(false, NumShipParts);
-	}
-	if (FracturedPartActors.Num() < NumShipParts)
-	{
-		FracturedPartActors.Init(nullptr, NumShipParts);
-	}
-	if (PartFractured[PartIndex])
-	{
-		return; // already detached
-	}
+}
 
+ABox3DBodyActor* APharaonShipPawn::SpawnDetachedPartBody(int32 PartIndex, const FVector& ImpulseDirCmS, bool bHitEvents)
+{
 	UWorld* World = GetWorld();
 	TArray<UStaticMeshComponent*> Comps;
 	GetPartComponents(PartIndex, Comps);
 	if (!World || Comps.Num() == 0 || !Comps[0])
 	{
-		return;
+		return nullptr;
 	}
 
 	// World transform of the part (valid even when the art is absent/hidden — the
@@ -1246,7 +1533,7 @@ void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseD
 		ABox3DBodyActor::StaticClass(), PartXf);
 	if (!Part)
 	{
-		return;
+		return nullptr;
 	}
 	Part->GetBodyComponent()->BodyType = EBox3DBodyType::Dynamic;
 	Part->GetBodyComponent()->bEnableSleep = true;
@@ -1270,10 +1557,13 @@ void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseD
 	}
 
 	// Explicit collision box: wood density < FluidDensity floats, iron density sinks.
+	// bHitEvents opts the box into hit/contact events so a hinged part frees on a 2nd hit.
 	UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Part);
 	Shape->HalfExtent = HalfExtent;
 	Shape->Density = bWood ? FractureWoodDensity : FractureIronDensity;
 	Shape->Friction = HullFriction;
+	Shape->bContactEvents = bHitEvents;
+	Shape->bEnableHitEvents = bHitEvents;
 	Shape->AttachToComponent(Part->GetBodyComponent(), FAttachmentTransformRules::KeepRelativeTransform);
 	Shape->RegisterComponent();
 
@@ -1292,6 +1582,38 @@ void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseD
 	}
 
 	Part->FinishSpawning(PartXf);
+	return Part;
+}
+
+void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseDirCmS)
+{
+	if (PartIndex < 0 || PartIndex >= NumShipParts)
+	{
+		return;
+	}
+	// Lazy-size the state (FractureShipPart may be driven directly by tests before
+	// or independent of BeginPlay).
+	if (PartFractured.Num() < NumShipParts)
+	{
+		PartFractured.Init(false, NumShipParts);
+	}
+	if (FracturedPartActors.Num() < NumShipParts)
+	{
+		FracturedPartActors.Init(nullptr, NumShipParts);
+	}
+	if (PartFractured[PartIndex])
+	{
+		return; // already detached
+	}
+
+	TArray<UStaticMeshComponent*> Comps;
+	GetPartComponents(PartIndex, Comps);
+	ABox3DBodyActor* Part = SpawnDetachedPartBody(PartIndex, ImpulseDirCmS, /*bHitEvents*/ false);
+	if (!Part)
+	{
+		return;
+	}
+	const bool bWood = IsPartWood(PartIndex);
 
 	// Hide the cosmetic component(s): the live body has taken their place.
 	// bPropagateToChildren=true — a mast carries its sail mesh as an attached
@@ -1333,6 +1655,120 @@ void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseD
 		TEXT("MONTE CRISTO FRACTURE - PART %d DETACHED (%s), %d/%d PARTS GONE"),
 		PartIndex, bWood ? TEXT("WOOD/FLOATS") : TEXT("IRON/SINKS"),
 		GetFracturedPartCount(), int32(NumShipParts));
+}
+
+// --- Deck parts (wheel/anchor): direct-hit-only, detach on a hinge -----------
+
+int32 APharaonShipPawn::DeckPartIndexAtLocalPoint(const FVector& BodyLocalPointCm) const
+{
+	// Wheel (3) and anchor (4) only: deterministic point-in-(padded)-box against each
+	// still-attached deck part, body-local cm. Mirrors SailIndexAtLocalPoint.
+	for (int32 p = 3; p <= 4; ++p)
+	{
+		if (PartFractured.IsValidIndex(p) && PartFractured[p])
+		{
+			continue; // already shed — a hit here is on the dangling body
+		}
+		const FVector Half = GetPartHalfExtent(p) + FVector(DeckPartHitPaddingCm);
+		const FVector Rel = BodyLocalPointCm - GetPartMountLocal(p);
+		if (FMath::Abs(Rel.X) <= Half.X && FMath::Abs(Rel.Y) <= Half.Y && FMath::Abs(Rel.Z) <= Half.Z)
+		{
+			return p;
+		}
+	}
+	return INDEX_NONE;
+}
+
+void APharaonShipPawn::PinPartToShipWithHinge(ABox3DBodyActor* Part, const FVector& PivotWorld)
+{
+	if (!Part)
+	{
+		return;
+	}
+	// Revolute pin at the mount, hinge axis athwartships (ship right vector) so the
+	// part swings fore-aft off the deck edge. The joint component's world transform IS
+	// the frame: origin = pivot, local Z = hinge axis. Set the relative pose BEFORE
+	// registering so the lazy joint forms with the correct frame on its first attempt.
+	FVector Athwart = GetActorRightVector();
+	Athwart.Z = 0.0;
+	Athwart = Athwart.GetSafeNormal();
+	if (Athwart.IsNearlyZero())
+	{
+		Athwart = FVector(0.0, 1.0, 0.0);
+	}
+	const FTransform JointWorld(FRotationMatrix::MakeFromZ(Athwart).Rotator(), PivotWorld);
+	const FTransform JointRel = JointWorld.GetRelativeTransform(Part->GetActorTransform());
+
+	UBox3DRevoluteJointComponent* Joint = NewObject<UBox3DRevoluteJointComponent>(Part);
+	Joint->ConnectedActor = this;     // body B = the ship (body A = this part, the owner)
+	Joint->bCollideConnected = false; // a dangling part need not collide the hull
+	Joint->AttachToComponent(Part->GetBodyComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+	Joint->SetRelativeLocationAndRotation(JointRel.GetLocation(), JointRel.GetRotation());
+	Joint->RegisterComponent(); // lazy-creates the joint (retries post-step until valid)
+
+	// Second direct hit frees it sooner: a per-part listener cuts the joint on the next
+	// strike (reuses the sail hinge listener — it just holds a joint and detaches it).
+	UPharaonSailHinge* Hinge = NewObject<UPharaonSailHinge>(this);
+	Hinge->Joint = Joint;
+	Part->GetBodyComponent()->OnBox3DHit.AddDynamic(Hinge, &UPharaonSailHinge::OnDanglingSailHit);
+	DeckPartHinges.Add(Hinge);
+
+	// Auto-break after DeckPartDangleSeconds of sim time (fixed clock; deterministic).
+	FDanglingJointBreak Break;
+	Break.Joint = Joint;
+	Break.SecondsRemaining = FMath::Max(0.0f, DeckPartDangleSeconds);
+	DanglingJointBreaks.Add(Break);
+}
+
+void APharaonShipPawn::DetachDeckPart(int32 PartIndex, const FVector& ImpactNormal)
+{
+	if (PartIndex != 3 && PartIndex != 4)
+	{
+		return; // only the wheel + anchor detach this way
+	}
+	// Lazy-size (a test may drive DetachDeckPart before BeginPlay's init runs).
+	if (PartFractured.Num() < NumShipParts)
+	{
+		PartFractured.Init(false, NumShipParts);
+	}
+	if (FracturedPartActors.Num() < NumShipParts)
+	{
+		FracturedPartActors.Init(nullptr, NumShipParts);
+	}
+	if (PartFractured[PartIndex])
+	{
+		return; // already shed
+	}
+
+	TArray<UStaticMeshComponent*> Comps;
+	GetPartComponents(PartIndex, Comps);
+	// Bias the kick along the (horizontal) impact normal so it starts to swing; the
+	// hinge keeps it dangling until a 2nd hit or the auto-break timer.
+	ABox3DBodyActor* Part = SpawnDetachedPartBody(PartIndex, ComputePartKick(PartIndex, ImpactNormal), /*bHitEvents*/ true);
+	if (!Part)
+	{
+		return;
+	}
+
+	// Pin at the part's mount point (its body-local placement centre).
+	const FVector PivotWorld = GetActorTransform().TransformPosition(GetPartMountLocal(PartIndex));
+	PinPartToShipWithHinge(Part, PivotWorld);
+
+	for (UStaticMeshComponent* M : Comps)
+	{
+		if (M)
+		{
+			M->SetVisibility(false, /*bPropagateToChildren*/ true);
+		}
+	}
+
+	PartFractured[PartIndex] = true;
+	FracturedPartActors[PartIndex] = Part;
+
+	OnPartFractured.Broadcast(GetPartDisplayName(PartIndex));
+	UE_LOG(LogPharaon, Warning,
+		TEXT("MONTE CRISTO DECK PART SHOT AWAY - %s SWINGS FROM ITS MOUNT (DIRECT HIT)"),
+		*GetPartDisplayName(PartIndex).ToString());
 }
 
 FName APharaonShipPawn::GetPartDisplayName(int32 PartIndex)
@@ -1555,7 +1991,7 @@ void UPharaonSailHinge::OnDanglingSailHit(AActor* /*OtherActor*/, FVector /*Impa
 	}
 }
 
-void APharaonShipPawn::SpawnImpactGlow(const FVector& WorldPoint, int32 Tier)
+void APharaonShipPawn::SpawnDamageNumber(const FVector& WorldPoint, int32 Tier, int32 DamageInt)
 {
 	UWorld* World = GetWorld();
 	if (!World)
@@ -1563,26 +1999,78 @@ void APharaonShipPawn::SpawnImpactGlow(const FVector& WorldPoint, int32 Tier)
 		return;
 	}
 
-	// Pack-gated cosmetic spawn: returns null (no actor created) wherever the
-	// UIMaterialLab pack is absent, so CI/headless runs never make a glow.
-	APharaonImpactGlow* Glow = APharaonImpactGlow::SpawnAtImpact(World, WorldPoint, Tier);
-	if (!Glow)
+	APharaonDamageNumber* Number = APharaonDamageNumber::SpawnAtImpact(World, WorldPoint, Tier, DamageInt);
+	if (!Number)
 	{
 		return;
 	}
 
-	// Cap the live count: drop stale entries, then destroy the oldest survivors
-	// until we are back under the cap (the just-spawned glow stays).
-	LiveGlows.RemoveAll([](const TWeakObjectPtr<APharaonImpactGlow>& G) { return !G.IsValid(); });
-	LiveGlows.Add(Glow);
-	while (LiveGlows.Num() > MaxLiveGlows)
+	// Cap the live count: drop stale entries, then destroy the oldest survivors until
+	// we are back under the cap (the just-spawned number stays).
+	LiveDamageNumbers.RemoveAll([](const TWeakObjectPtr<APharaonDamageNumber>& G) { return !G.IsValid(); });
+	LiveDamageNumbers.Add(Number);
+	while (LiveDamageNumbers.Num() > MaxDamageNumbers)
 	{
-		if (APharaonImpactGlow* Oldest = LiveGlows[0].Get())
+		if (APharaonDamageNumber* Oldest = LiveDamageNumbers[0].Get())
 		{
 			Oldest->Destroy();
 		}
-		LiveGlows.RemoveAt(0);
+		LiveDamageNumbers.RemoveAt(0);
 	}
+}
+
+APharaonSalvage* APharaonShipPawn::SpawnSalvageCask(const FVector& WorldLoc, const FVector& InitialVelCmS)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+	const FTransform Xf(FQuat::Identity, WorldLoc);
+	APharaonSalvage* Cask = World->SpawnActorDeferred<APharaonSalvage>(APharaonSalvage::StaticClass(), Xf);
+	if (!Cask)
+	{
+		return nullptr;
+	}
+	Cask->WaterLevelZ = WaterLevelZ;
+	Cask->FluidDensity = FluidDensity;
+	Cask->Body->InitialLinearVelocity = InitialVelCmS;
+	// Target the first ship that is NOT this one, so a sinking foe's casks feed the
+	// player. Left null (auto-find at BeginPlay) when this is the only ship.
+	for (TActorIterator<APharaonShipPawn> It(World); It; ++It)
+	{
+		if (*It && *It != this)
+		{
+			Cask->TargetShip = *It;
+			break;
+		}
+	}
+	Cask->FinishSpawning(Xf);
+	return Cask;
+}
+
+void APharaonShipPawn::HandleSinkingStateChanged(bool bSinking)
+{
+	// A sinking ship pays out ammo: eject a deterministic ring of salvage casks, once.
+	if (!bSinking || bPaidSinkingSalvage)
+	{
+		return;
+	}
+	bPaidSinkingSalvage = true;
+
+	const FVector Center = GetActorLocation();
+	const double Radius = double(KeelHalfExtent.Y) * 1.2 + 400.0; // just off the beam
+	const double CaskZ = double(WaterLevelZ) + 60.0;
+	const FVector ShipVel = (Body && Body->HasValidBody()) ? Body->GetLinearVelocity() : FVector::ZeroVector;
+	for (int32 i = 0; i < SinkingSalvageCasks; ++i)
+	{
+		const double Ang = (2.0 * PI) * (double(i) / double(SinkingSalvageCasks)); // 0/120/240 deg
+		const FVector Loc(Center.X + Radius * FMath::Cos(Ang), Center.Y + Radius * FMath::Sin(Ang), CaskZ);
+		SpawnSalvageCask(Loc, ShipVel);
+	}
+
+	OnSalvageDropped.Broadcast(FName(TEXT("SALVAGE IN THE WATER")));
+	UE_LOG(LogPharaon, Warning, TEXT("SHIP FOUNDERING - %d SALVAGE CASKS ADRIFT IN THE WATER"), SinkingSalvageCasks);
 }
 
 int32 APharaonShipPawn::SpawnDeckCargo(int32 Count)

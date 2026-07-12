@@ -2,14 +2,17 @@
 
 #include "PharaonEnemyShip.h"
 #include "PharaonLog.h"
+#include "PharaonSalvage.h"
 
 #include "Box3DBodyComponent.h"
 #include "Box3DDebrisPoolComponent.h"
 #include "Box3DFloodingComponent.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "EngineUtils.h"
 #include "GeometryCollection/GeometryCollectionComponent.h"
 #include "GeometryCollection/GeometryCollectionObject.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
 #include "UObject/UObjectThreadContext.h"
 
@@ -174,6 +177,22 @@ void APharaonEnemyShip::ApplyFracturedHullGC()
 void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
 	const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS)
 {
+	// "Good hits make cargo fly off": a big (tier-3) breach on the enemy ejects one
+	// salvage cask from the deck near the impact, inheriting the ship's own way plus an
+	// up-kick, so the player can sail through and rearm. Deterministic (no RNG); the
+	// cask targets the first OTHER ship (the player). Independent of the chunk-release
+	// bookkeeping below.
+	if (Tier >= 3)
+	{
+		const FVector ShipVel = (Body && Body->HasValidBody()) ? Body->GetLinearVelocity() : FVector::ZeroVector;
+		const FVector EjectVel = ShipVel + FVector(0.0, 0.0, FractureUpKickCmS);
+		if (SpawnSalvageCask(ImpactPoint + FVector(0.0, 0.0, 200.0), EjectVel))
+		{
+			OnSalvageDropped.Broadcast(FName(TEXT("CARGO OVERBOARD")));
+			UE_LOG(LogPharaon, Warning, TEXT("ENEMY CARGO OVERBOARD - A CASK BLOWN CLEAR BY A HEAVY HIT"));
+		}
+	}
+
 	// Bucket the hit by flooding compartment (deterministic pure ints; -1 before the
 	// hull bounds are derived — its own bucket, still consistent frame to frame).
 	int32 Comp = -1;
@@ -248,6 +267,11 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 		if (Take > 0)
 		{
 			HullGCComp->SetLocalRestTransforms(Local, /*bOnlyLeaves*/ false);
+			// A render-only GC (no physics proxy) has nothing driving its render
+			// state: without an explicit dirty the collapsed rest transforms are
+			// never re-read and the hull LOOKS intact even though the chunks are
+			// gone (first-live-run finding — headless CI can't see this).
+			HullGCComp->MarkRenderStateDirty();
 		}
 	}
 
@@ -269,3 +293,36 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 		}
 	}
 }
+
+void APharaonEnemyShip::DebugBlowChunks(int32 K)
+{
+	// Bow-ish impact point so successive invocations march recognizably down the
+	// hull as nearest-not-yet-hidden chunks are consumed.
+	const FVector Impact = GetActorTransform().TransformPosition(FVector(KeelHalfExtent.X * 0.6, 0.0, 0.0));
+	ReleaseHullChunksNear(Impact, FMath::Clamp(K, 1, 8), FVector(0.0, 0.0, 200.0));
+	UE_LOG(LogPharaon, Warning, TEXT("DEBUG: blew %d chunk(s) off %s at bow"), FMath::Clamp(K, 1, 8), *GetName());
+}
+
+// DEV console command: `Pharaon.BlowEnemyChunks [K]` — visually verify the GC
+// chunk release on the first enemy ship without needing to land real gunnery.
+// Registered as a console object (works from the PIE console; no exec routing
+// needed for an unpossessed actor). Manual tool only — never part of the loop.
+static FAutoConsoleCommandWithWorldAndArgs GPharaonBlowEnemyChunksCmd(
+	TEXT("Pharaon.BlowEnemyChunks"),
+	TEXT("Blow K (default 3) fractured hull chunks off the first enemy ship, for visual verification."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(
+		[](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World)
+			{
+				return;
+			}
+			const int32 K = Args.Num() > 0 ? FCString::Atoi(*Args[0]) : 3;
+			TActorIterator<APharaonEnemyShip> It(World);
+			if (It)
+			{
+				It->DebugBlowChunks(K);
+				return;
+			}
+			UE_LOG(LogPharaon, Warning, TEXT("Pharaon.BlowEnemyChunks: no APharaonEnemyShip in world %s"), *World->GetName());
+		}));

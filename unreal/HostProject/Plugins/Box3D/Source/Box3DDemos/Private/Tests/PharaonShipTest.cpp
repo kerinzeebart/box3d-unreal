@@ -318,16 +318,31 @@ bool FPharaonShipPartsFractureTest::RunTest(const FString& Parameters)
 
 		bOk &= TestEqual(TEXT("No parts fractured at start"), Ship->GetFracturedPartCount(), 0);
 
-		// Each ApplyHullDamage of one fracture-step crosses exactly one more damage
-		// multiple, so the k-th call detaches the k-th part (table order).
+		// The damage ladder is MASTS-ONLY now (wheel + anchor moved to direct-hit-only,
+		// brief DECKPARTS §1). Each ApplyHullDamage of one fracture-step crosses one more
+		// multiple, detaching the next MAST in table order (0, 1, 2); past the 3 masts the
+		// ladder sheds nothing.
 		const float FractureStep = Ship->HullDamageThreshold * Ship->FracturePerDamageFrac;
 		bOk &= TestTrue(TEXT("Fracture step positive"), FractureStep > 0.0f);
-		for (int32 k = 1; k <= APharaonShipPawn::NumShipParts; ++k)
+		for (int32 k = 1; k <= 3; ++k)
 		{
 			Ship->ApplyHullDamage(FractureStep * 1.01f);
-			bOk &= TestEqual(FString::Printf(TEXT("After %d crossings, %d parts detached"), k, k),
+			bOk &= TestEqual(FString::Printf(TEXT("After %d crossings, %d masts detached"), k, k),
 				Ship->GetFracturedPartCount(), k);
 		}
+		// A further crossing sheds nothing — the wheel + anchor are OFF the ladder.
+		Ship->ApplyHullDamage(FractureStep * 1.01f);
+		bOk &= TestEqual(TEXT("Damage ladder is masts-only"), Ship->GetFracturedPartCount(), 3);
+		bOk &= TestFalse(TEXT("Wheel not shed by accumulated damage"), Ship->IsPartFractured(3));
+		bOk &= TestFalse(TEXT("Anchor not shed by accumulated damage"), Ship->IsPartFractured(4));
+
+		// Wheel + anchor shed only on a DIRECT hit — detach them explicitly to complete
+		// the set (they dangle from a revolute hinge that auto-breaks after
+		// DeckPartDangleSeconds of sim time, ticked by UpdateSail below).
+		Ship->DetachDeckPart(3, FVector(0.0, 1.0, 0.0));
+		Ship->DetachDeckPart(4, FVector(0.0, -1.0, 0.0));
+		bOk &= TestEqual(TEXT("Direct hits shed the wheel + anchor"),
+			Ship->GetFracturedPartCount(), int32(APharaonShipPawn::NumShipParts));
 
 		// Every part detached as a live body actor with a valid Box3D body.
 		int32 ValidBodies = 0;
@@ -362,9 +377,12 @@ bool FPharaonShipPartsFractureTest::RunTest(const FString& Parameters)
 		}
 		const double AnchorStartZ = Anchor->GetActorLocation().Z;
 
-		// 10 s of simulation (buoyancy/gravity applied post-step).
+		// 10 s of simulation (buoyancy/gravity applied post-step). UpdateSail is stepped
+		// too so the anchor's dangling hinge auto-breaks (~4 s), freeing the iron anchor
+		// to sink; the wood mast (free-flying from the ladder) floats on its buoyancy.
 		for (int32 Step = 0; Step < 600; ++Step)
 		{
+			Ship->UpdateSail(DT);
 			Sub->Tick(DT);
 		}
 

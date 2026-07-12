@@ -151,6 +151,30 @@ bool FPharaonCombatHUDTest::RunTest(const FString& Parameters)
 		HUD->HandleEnemyPartFractured(FName(TEXT("Wheel")));
 		bOk &= TestEqual(TEXT("Enemy part-fracture handler line"),
 			HUD->GetFeedLine(0), FString(TEXT("ENEMY LOST: Wheel")));
+
+		// Salvage drop handler pushes its reason label straight to the feed.
+		HUD->HandleSalvageDropped(FName(TEXT("SALVAGE IN THE WATER")));
+		bOk &= TestEqual(TEXT("Salvage-dropped handler line"),
+			HUD->GetFeedLine(0), FString(TEXT("SALVAGE IN THE WATER")));
+
+		// --- Lazy re-resolve (brief §5): a HUD created before the ship is set polls
+		// cleanly (no crash, no stale values), and picking up the ship after
+		// construction makes its numbers appear on the next poll — the fix for "ammo
+		// isn't updating" when the HUD's ship ref is set before possession. ---
+		UPharaonCombatHUDWidget* LateHUD = NewObject<UPharaonCombatHUDWidget>(World);
+		if (!TestNotNull(TEXT("Late HUD constructed"), LateHUD)) { TearDownWorld(World); return false; }
+		LateHUD->PollGameplay(); // no tracked ship, no owning player: a safe no-op
+		bOk &= TestEqual(TEXT("No ship => ammo stays zero"), LateHUD->Ammo, 0);
+
+		const int32 Staged = Ship->Resources ? FMath::Min(5, Ship->Resources->AmmoCapacity) : 0;
+		if (Ship->Resources)
+		{
+			Ship->Resources->SetAmmo(Staged);
+		}
+		LateHUD->SetTrackedShip(Ship);
+		LateHUD->PollGameplay();
+		bOk &= TestEqual(TEXT("Ship set after construction => ammo appears on the next poll"),
+			LateHUD->Ammo, Ship->Resources ? Ship->Resources->GetAmmo() : 0);
 	}
 	TearDownWorld(World);
 	return bOk;

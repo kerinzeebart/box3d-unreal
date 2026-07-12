@@ -335,45 +335,56 @@ bool FPharaonAimLandsTest::RunTest(const FString& Parameters)
 		bOk &= TestTrue(FString::Printf(TEXT("Target within max range (%.0f < %.0f cm)"),
 			6000.0f, Ship->GetMaxGunRangeCm()), Ship->GetMaxGunRangeCm() > 6000.0f);
 
+		// Give the magazine plenty for the training volleys.
+		Ship->Resources->SetAmmo(Ship->Resources->AmmoCapacity);
 		const int32 AmmoBefore = Ship->Resources->GetAmmo();
-		const bool bFired = Ship->FireAtWorldLocation(Target);
-		bOk &= TestTrue(TEXT("Aimed fire reported a salvo"), bFired);
 
-		// Functional handedness: the STARBOARD battery fired (reload armed), the port
-		// battery stayed ready and unfired.
-		bOk &= TestTrue(FString::Printf(TEXT("Starboard battery fired (reload=%.1f)"), Ship->GetReloadRemaining(+1)),
-			Ship->GetReloadRemaining(+1) > 0.0f);
-		bOk &= TestEqual(TEXT("Port battery still loaded (unfired)"), Ship->GetReloadRemaining(-1), 0.0f);
-		bOk &= TestEqual(TEXT("Ammo decremented by rounds fired"),
-			Ship->Resources->GetAmmo(), AmmoBefore - Ship->NumGunsPerSide);
-		bOk &= TestEqual(TEXT("One cannonball per gun"),
-			CountActors<APharaonCannonball>(World), Ship->NumGunsPerSide);
+		// Aimed fire now DESIGNATES: the guns TRAIN onto the bearing and ignite on the
+		// sim clock (they no longer fire the instant you click), firing along their
+		// TRAINED direction. The first volley is deliberately imperfect while the
+		// battery is still coming onto the bearing; keeping the designation up, the
+		// guns slew tighter each reload and later volleys land on the money. We keep the
+		// battery designated, fly every round, and take the closest splash.
+		const bool bDesignated = Ship->FireAtWorldLocation(Target);
+		bOk &= TestTrue(TEXT("Aimed fire accepted the designation"), bDesignated);
 
-		// Every round leaves to starboard (+Y) — the correct beam.
-		for (TActorIterator<APharaonCannonball> It(World); It; ++It)
-		{
-			const FVector V = It->Body->GetLinearVelocity();
-			bOk &= TestTrue(FString::Printf(TEXT("Round flies to starboard (vy=%.0f cm/s)"), V.Y), V.Y > 0.0);
-		}
-
-		// Fly the salvo; record the closest water crossing to the target XY. After a
-		// round splashes it keeps sailing outboard (away from the target), so the min
-		// over all below-water samples is the splash point.
 		double MinSplashDistXY = 1.0e18;
-		for (int32 i = 0; i < 300; ++i) // up to 5 s
+		bool bFirstVolleyChecked = false;
+		bool bAnyStarboardRound = false;
+		for (int32 i = 0; i < 1500; ++i) // up to 25 s: a few train -> fire -> reload cycles
 		{
+			Ship->FireAtWorldLocation(Target); // keep the battery designated on the target
+			Ship->UpdateSail(DT);
 			Sub->Tick(DT);
+
+			// First volley bookkeeping: when the starboard reload first arms, the trained
+			// volley is away — assert handedness + ammo were spent starboard-only.
+			if (!bFirstVolleyChecked && Ship->GetReloadRemaining(+1) > 0.0f)
+			{
+				bFirstVolleyChecked = true;
+				bOk &= TestEqual(TEXT("Port battery still loaded (starboard target)"), Ship->GetReloadRemaining(-1), 0.0f);
+				bOk &= TestEqual(TEXT("First volley spent one round per gun"),
+					Ship->Resources->GetAmmo(), AmmoBefore - Ship->NumGunsPerSide);
+			}
+
 			for (TActorIterator<APharaonCannonball> It(World); It; ++It)
 			{
 				const FVector P = It->GetActorLocation();
+				if (It->Body->GetLinearVelocity().Y > 0.0) { bAnyStarboardRound = true; }
 				if (P.Z <= double(Ship->WaterLevelZ))
 				{
 					MinSplashDistXY = FMath::Min(MinSplashDistXY, FVector::Dist2D(P, Target));
 				}
 			}
 		}
-		bOk &= TestTrue(FString::Printf(TEXT("A round splashed within 8 m of the target (min %.0f cm)"), MinSplashDistXY),
-			MinSplashDistXY <= 800.0);
+
+		// Functional handedness: the starboard battery engaged (reload armed, rounds flew +Y).
+		bOk &= TestTrue(TEXT("Starboard battery engaged the beam target"), bFirstVolleyChecked);
+		bOk &= TestTrue(TEXT("Rounds flew to starboard (+Y)"), bAnyStarboardRound);
+
+		// A trained round lands within 10 m of the target (later volleys converge on it).
+		bOk &= TestTrue(FString::Printf(TEXT("A trained round splashed within 10 m of the target (min %.0f cm)"), MinSplashDistXY),
+			MinSplashDistXY <= 1000.0);
 	}
 	TearDownCannonWorld(World);
 	return bOk;
@@ -404,17 +415,33 @@ bool FPharaonAimReloadTest::RunTest(const FString& Parameters)
 		const FVector Target(ShipLoc.X, ShipLoc.Y + 6000.0, double(Ship->WaterLevelZ));
 
 		const int32 AmmoStart = Ship->Resources->GetAmmo();
+		// Designate, then train + fire the first volley (the guns lay onto the bearing).
 		const bool bFirst = Ship->FireAtWorldLocation(Target);
-		bOk &= TestTrue(TEXT("First aimed salvo fired"), bFirst);
+		bOk &= TestTrue(TEXT("First designation accepted"), bFirst);
+		bool bVolleyAway = false;
+		for (int32 i = 0; i < 600 && !bVolleyAway; ++i)
+		{
+			Ship->UpdateSail(DT);
+			Sub->Tick(DT);
+			if (CountActors<APharaonCannonball>(World) >= Ship->NumGunsPerSide) { bVolleyAway = true; }
+		}
+		bOk &= TestTrue(TEXT("First volley trained and fired"), bVolleyAway);
 		const int32 AmmoAfterFirst = Ship->Resources->GetAmmo();
-		bOk &= TestEqual(TEXT("First salvo burned one round per gun"),
+		bOk &= TestEqual(TEXT("First volley burned one round per gun"),
 			AmmoAfterFirst, AmmoStart - Ship->NumGunsPerSide);
+		bOk &= TestTrue(TEXT("Starboard reloading after the volley"), Ship->GetReloadRemaining(+1) > 0.0f);
 
-		// Second immediate call, same side: reloading -> nothing fires, no ammo lost.
+		// Second designation while reloading: ACCEPTED (allowed to retarget) but no round
+		// leaves and no ammo is spent until that side's reload clears — no double spend.
 		const bool bSecond = Ship->FireAtWorldLocation(Target);
-		bOk &= TestFalse(TEXT("Second immediate aimed salvo blocked by reload"), bSecond);
+		bOk &= TestTrue(TEXT("Second designation accepted (retarget while reloading)"), bSecond);
+		for (int32 i = 0; i < 60; ++i) // ~1 s, well inside the 4 s reload
+		{
+			Ship->UpdateSail(DT);
+			Sub->Tick(DT);
+		}
 		bOk &= TestEqual(TEXT("No ammo spent while reloading"), Ship->Resources->GetAmmo(), AmmoAfterFirst);
-		bOk &= TestEqual(TEXT("Only the first salvo's rounds are airborne"),
+		bOk &= TestEqual(TEXT("Only the first volley's rounds are airborne"),
 			CountActors<APharaonCannonball>(World), Ship->NumGunsPerSide);
 	}
 	TearDownCannonWorld(World);

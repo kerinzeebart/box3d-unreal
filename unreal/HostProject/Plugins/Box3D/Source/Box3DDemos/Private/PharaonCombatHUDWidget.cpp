@@ -191,7 +191,22 @@ void UPharaonCombatHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDe
 
 void UPharaonCombatHUDWidget::PollGameplay()
 {
+	// Lazily (re)resolve the tracked ship each poll if the weak ref is stale — the HUD
+	// may be created before the player pawn is possessed, or the pointer may go stale
+	// after a respawn/possession. Falling back to the LOCAL player's actual pawn makes
+	// the display work regardless of possession/mission-begin order (brief §5).
 	APharaonShipPawn* Ship = TrackedShip.Get();
+	if (!Ship)
+	{
+		if (APawn* Pawn = GetOwningPlayerPawn())
+		{
+			Ship = Cast<APharaonShipPawn>(Pawn);
+			if (Ship)
+			{
+				TrackedShip = Ship;
+			}
+		}
+	}
 	if (!Ship)
 	{
 		return;
@@ -291,6 +306,11 @@ void UPharaonCombatHUDWidget::HandleEnemySinking(bool bSinking)
 	{
 		PushEventLine(TEXT("ENEMY SHIP IS GOING DOWN"));
 	}
+}
+
+void UPharaonCombatHUDWidget::HandleSalvageDropped(FName Reason)
+{
+	PushEventLine(Reason.ToString());
 }
 
 // --- Pure helpers -----------------------------------------------------------

@@ -27,6 +27,7 @@
 #include "PharaonCannonball.h"
 #include "PharaonEnemyShip.h"
 #include "PharaonResourceComponent.h"
+#include "PharaonSalvage.h"
 #include "PharaonShipPawn.h"
 
 #include "Box3DBodyActor.h"
@@ -424,6 +425,111 @@ bool FPharaonSailDirectHitTest::RunTest(const FString& Parameters)
 		Ship->HandleHullHit(nullptr, KeelWorld, Normal, FastSpeed);
 		bOk &= TestTrue(TEXT("Tier-3 keel hit snapped the fore mast"), Ship->IsPartFractured(0));
 		bOk &= TestTrue(TEXT("Snapped fore mast took its foresail with it"), Ship->IsSailDetached(0));
+	}
+	TearDownEnemyWorld(World);
+	return bOk;
+}
+
+// The ship's WHEEL sheds ONLY on a direct hit, never from plain hull damage. A hull
+// hit that does NOT land on the wheel (a keel breach) leaves the wheel bolted on; a
+// hit whose impact point lands ON the wheel detaches it as a live Box3D body pinned by
+// a revolute joint (it dangles on the deck edge) and books NO hull breach or damage —
+// the same contract as a direct sail strike. Mirrors SailDetachesOnlyOnDirectHit.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonWheelDirectHitTest, "Box3D.Pharaon.WheelDetachesOnlyOnDirectHit", PharaonEnemyTestFlags)
+bool FPharaonWheelDirectHitTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonWheelDetach"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownEnemyWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnGunner(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship) || !TestNotNull(TEXT("Wheel mesh"), Ship->WheelMesh.Get()))
+		{
+			TearDownEnemyWorld(World);
+			return false;
+		}
+		Ship->SetSailSetting(0.0f);
+		for (int32 i = 0; i < 120; ++i) { Ship->UpdateSail(DT); Sub->Tick(DT); }
+
+		bOk &= TestFalse(TEXT("Wheel bolted on at rest"), Ship->IsPartFractured(3));
+
+		// (a) A TIER-2 keel hit (a breach, no mast snap) well away from the wheel: the
+		// wheel is OFF the damage ladder, so it stays put while the hull holes.
+		const int32 BreachesBefore = Ship->GetHullBreachCount();
+		const FVector Normal(0.0, -1.0, 0.0);
+		const FVector KeelWorld = Ship->GetActorTransform().TransformPosition(FVector(0.0, 400.0, -200.0));
+		const float MediumSpeed = Ship->BreachSpeedMedium + 200.0f;
+		Ship->HandleHullHit(nullptr, KeelWorld, Normal, MediumSpeed);
+		bOk &= TestTrue(TEXT("Keel hit punches a hull breach"), Ship->GetHullBreachCount() > BreachesBefore);
+		bOk &= TestFalse(TEXT("Wheel still bolted on after a plain hull hit"), Ship->IsPartFractured(3));
+
+		// (b) A DIRECT hit on the wheel (its own world location): detach it onto a hinge,
+		// book NOTHING on the hull.
+		const int32 BreachesBefore2 = Ship->GetHullBreachCount();
+		const float DamageBefore = Ship->GetHullDamage();
+		const FVector WheelWorld = Ship->WheelMesh->GetComponentLocation();
+		Ship->HandleHullHit(nullptr, WheelWorld, Normal, MediumSpeed);
+
+		bOk &= TestTrue(TEXT("Wheel detached on a direct hit"), Ship->IsPartFractured(3));
+		ABox3DBodyActor* WheelActor = Ship->GetFracturedPartActor(3);
+		bOk &= TestNotNull(TEXT("Wheel body actor spawned"), WheelActor);
+		bOk &= TestEqual(TEXT("Wheel hit books NO hull breach"), Ship->GetHullBreachCount(), BreachesBefore2);
+		bOk &= TestEqual(TEXT("Wheel hit books NO hull damage"), Ship->GetHullDamage(), DamageBefore);
+
+		// The wheel is pinned by a revolute joint (lazy-formed once both bodies valid).
+		Sub->Tick(DT);
+		UBox3DRevoluteJointComponent* Joint =
+			WheelActor ? WheelActor->FindComponentByClass<UBox3DRevoluteJointComponent>() : nullptr;
+		bOk &= TestNotNull(TEXT("Wheel pinned by a revolute joint"), Joint);
+		if (Joint)
+		{
+			bOk &= TestTrue(TEXT("Wheel joint is live"), Joint->HasValidJoint());
+		}
+	}
+	TearDownEnemyWorld(World);
+	return bOk;
+}
+
+// A ship that founders pays out ammo: when her flooding crosses into the sinking
+// state she ejects a deterministic ring of salvage casks (exactly SinkingSalvageCasks)
+// for the player to sail through and rearm — once, even if the state re-broadcasts.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonSinkingPaysSalvageTest, "Box3D.Pharaon.SinkingShipPaysSalvage", PharaonEnemyTestFlags)
+bool FPharaonSinkingPaysSalvageTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonSinkSalvage"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownEnemyWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnGunner(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship) || !TestNotNull(TEXT("Flooding"), Ship->Flooding.Get()))
+		{
+			TearDownEnemyWorld(World);
+			return false;
+		}
+		Ship->SetSailSetting(0.0f);
+		for (int32 i = 0; i < 60; ++i) { Ship->UpdateSail(DT); Sub->Tick(DT); }
+
+		int32 CasksBefore = 0;
+		for (TActorIterator<APharaonSalvage> It(World); It; ++It) { ++CasksBefore; }
+		bOk &= TestEqual(TEXT("No salvage before she sinks"), CasksBefore, 0);
+
+		// Cross into the sinking state (the flooding component's own signal). BeginPlay
+		// bound the ship's payout to it — deterministic ring, no RNG.
+		Ship->Flooding->OnSinkingStateChanged.Broadcast(true);
+
+		int32 Casks = 0;
+		for (TActorIterator<APharaonSalvage> It(World); It; ++It) { ++Casks; }
+		bOk &= TestEqual(TEXT("Sinking ship pays out the cask ring"), Casks, 3); // SinkingSalvageCasks
+
+		// One-shot: a re-broadcast does not double-pay.
+		Ship->Flooding->OnSinkingStateChanged.Broadcast(true);
+		int32 CasksAfter = 0;
+		for (TActorIterator<APharaonSalvage> It(World); It; ++It) { ++CasksAfter; }
+		bOk &= TestEqual(TEXT("Sinking payout is one-shot"), CasksAfter, Casks);
 	}
 	TearDownEnemyWorld(World);
 	return bOk;

@@ -18,7 +18,8 @@ class UBox3DFloodingComponent;
 class UBox3DDebrisPoolComponent;
 class ABox3DBodyActor;
 class APharaonCannonball;
-class APharaonImpactGlow;
+class APharaonDamageNumber;
+class APharaonSalvage;
 class UPharaonResourceComponent;
 class UInputMappingContext;
 class UInputAction;
@@ -35,6 +36,11 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FPharaonHullBreachedSignature, FV
  *  as a live Box3D body. PartName is the human-readable part label (e.g. "Main
  *  Mast", "Anchor") for a HUD event feed / kill log. Cosmetic hook only. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPharaonPartFracturedSignature, FName, PartName);
+
+/** Fired when the ship drops salvage into the water — either the 3-cask payout when
+ *  she starts sinking or a single cask ejected by a big (tier-3) breach. Reason is a
+ *  short HUD-feed label ("SALVAGE IN THE WATER" / "CARGO OVERBOARD"). Cosmetic hook. */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPharaonSalvageDroppedSignature, FName, Reason);
 
 /**
  * Cuts a dangling sail's halyard on its SECOND direct hit. A sail struck by a
@@ -432,6 +438,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
 	FVector FractureAnchorHalfExtent = FVector(90.0, 40.0, 130.0);
 
+	/** Padding (cm) added to a deck part's half extents when testing whether a hull
+	 *  hit's impact point lands ON that part (wheel/anchor direct-hit detection),
+	 *  mirroring the sail proxy test. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture", meta = (ClampMin = "0"))
+	float DeckPartHitPaddingCm = 60.0f;
+
+	/** Sim seconds a directly-knocked wheel/anchor dangles from its revolute mount
+	 *  before the joint auto-breaks and it falls free (a second direct hit frees it
+	 *  sooner). Advanced on the fixed sim clock — deterministic. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture", meta = (ClampMin = "0"))
+	float DeckPartDangleSeconds = 4.0f;
+
 	/** Keel mass density (kg/m^3). The dominant draft control: lower = floats
 	 *  higher. Resting keel submersion ~= (keel mass + superstructure) /
 	 *  (FluidDensity * keel volume). */
@@ -643,6 +661,20 @@ public:
 	 *  (art packs disagree on which axis a barrel points along). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns")
 	FRotator CannonMeshRelativeRotation = FRotator::ZeroRotator;
+
+	/** Aimed fire (FireAtWorldLocation) designates a target and the deck guns SLEW to
+	 *  it before firing rather than firing instantly: each gun trains toward its
+	 *  per-gun ballistic solution at this rate (deg/s). Deterministic — the trained
+	 *  state advances on the fixed sim clock, not render tick. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "1"))
+	float CannonTrainRateDegPerS = 45.0f;
+
+	/** A trained gun IGNITES once its current aim is within this many degrees of its
+	 *  firing solution — so guns fire slightly staggered and slightly imperfect while
+	 *  the battery is still coming onto the bearing (the wanted "cannons take time to
+	 *  lay" feel). The round leaves along the TRAINED direction, not the ideal one. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Guns", meta = (ClampMin = "0.1"))
+	float CannonFireAlignmentDeg = 4.0f;
 
 	// --- Camera --------------------------------------------------------------
 
@@ -891,6 +923,11 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Pharaon|Fracture")
 	FPharaonPartFracturedSignature OnPartFractured;
 
+	/** Fired when the ship drops salvage into the water (sinking payout or big-breach
+	 *  cargo ejection). Cosmetic hook — the HUD event feed. */
+	UPROPERTY(BlueprintAssignable, Category = "Pharaon|Salvage")
+	FPharaonSalvageDroppedSignature OnSalvageDropped;
+
 	/** Human-readable label for a fracturable part index (0 fore mast, 1 mizzen
 	 *  mast, 2 main mast, 3 wheel, 4 anchor). "Part N" for anything out of range. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
@@ -948,6 +985,23 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
 	int32 GetFracturedPartCount() const;
 
+	// --- Deck parts (wheel/anchor): direct-hit-only, detach on a hinge -------
+
+	/** Deck-part index (3 wheel, 4 anchor) whose world-space box (its fracture half
+	 *  extents + DeckPartHitPaddingCm) contains the BODY-LOCAL point (cm) and which is
+	 *  still attached, else INDEX_NONE. Wheel + anchor are OFF the damage ladder — they
+	 *  shed only on a direct hit, so the hull hit handler uses this to tell a direct
+	 *  strike on the wheel/anchor from a plain hull strike. */
+	int32 DeckPartIndexAtLocalPoint(const FVector& BodyLocalPointCm) const;
+
+	/** Detach deck part PartIndex (3 wheel / 4 anchor) as a live Box3D body pinned to
+	 *  the ship by a revolute joint at its mount, so it dangles on the deck edge. A
+	 *  second direct hit — or DeckPartDangleSeconds of sim time — breaks the joint and
+	 *  it falls free. Mirrors the sail detach. Idempotent; ImpactNormal biases the
+	 *  initial swing. Safe post-step (event dispatch). */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	void DetachDeckPart(int32 PartIndex, const FVector& ImpactNormal);
+
 	// --- Sails: direct-hit-only, detach on a pivot ---------------------------
 
 	/** Independently-detachable sails: 0 fore, 1 main, 2 mizzen (mast-mesh order). */
@@ -995,6 +1049,12 @@ protected:
 	virtual void OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
 		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS) {}
 
+	/** Spawn one salvage cask at WorldLoc with InitialVelCmS, target-locked to the
+	 *  first ship that is not this one (so a sinking/breached foe's casks feed the
+	 *  player). Deterministic; returns the cask or null. Protected so the enemy
+	 *  man-o'-war can eject cargo on a big breach. */
+	APharaonSalvage* SpawnSalvageCask(const FVector& WorldLoc, const FVector& InitialVelCmS);
+
 private:
 	UBox3DWorldSubsystem* GetSubsystem() const;
 	void ApplyHullDimensions();
@@ -1019,6 +1079,17 @@ private:
 	TSoftObjectPtr<UStaticMesh> GetPartBodyMesh(int32 PartIndex) const;
 	bool IsPartWood(int32 PartIndex) const;
 	FVector GetPartHalfExtent(int32 PartIndex) const;
+	/** Body-local mount centre (cm) of a fracturable part, from its placement offset. */
+	FVector GetPartMountLocal(int32 PartIndex) const;
+	/** Spawn the detached body for a part (mesh + box shape + buoyancy for wood),
+	 *  carrying the ship velocity plus ImpulseDirCmS. bHitEvents opts the collision
+	 *  box into hit/contact events (for the dangling second-hit break). Shared by
+	 *  FractureShipPart (free-flying) and DetachDeckPart (hinged). No bookkeeping. */
+	ABox3DBodyActor* SpawnDetachedPartBody(int32 PartIndex, const FVector& ImpulseDirCmS, bool bHitEvents);
+	/** Pin a detached part body to the ship with a revolute joint whose frame origin is
+	 *  PivotWorld and hinge axis is athwartships, register a second-hit break listener,
+	 *  and schedule a sim-clock auto-break after DeckPartDangleSeconds. */
+	void PinPartToShipWithHinge(ABox3DBodyActor* Part, const FVector& PivotWorld);
 	void ConfigureBuoyancy();
 	void BuildDefaultInput();
 	void UpdateCamera();
@@ -1051,6 +1122,29 @@ private:
 	 *  OnConstruction; a no-op wherever the art pack is absent. */
 	void RebuildCannonVisuals();
 
+	/** Recompute the wheel/anchor mount offsets from the current hull geometry so the
+	 *  deck parts sit ON the deck/hull (not floating). Called from the constructor;
+	 *  the offsets stay EditAnywhere afterward. */
+	void CalibrateDeckPartLayout();
+
+	/** Slot index into the per-gun trained-aim arrays for (Side, GunIndex): port guns
+	 *  [0..N), starboard guns [N..2N) — matching RebuildCannonVisuals' order. */
+	int32 GunSlot(int32 Side, int32 GunIndex) const;
+
+	/** Advance the aimed battery on the fixed sim clock: for each side with a pending
+	 *  designation, slew each gun toward its ballistic solution and ignite the aligned,
+	 *  loaded guns along their TRAINED direction. Deterministic. Called from UpdateSail. */
+	void UpdateCannonTraining(float DeltaSeconds);
+
+	/** Fire ONE gun (Side, GunIndex) along MuzzleDirWorld: spawn a round at rest-relative
+	 *  muzzle speed (no ship-velocity inherit, like all aimed fire) and recoil the hull.
+	 *  Consumes one ammo. Returns true iff a round left. */
+	bool FireOneGun(int32 Side, int32 GunIndex, const FVector& MuzzleDirWorld);
+
+	/** Rotate the cosmetic deck-gun meshes to their current trained aim (cosmetic; reads
+	 *  the sim-advanced trained state, never writes it). Called from Tick. */
+	void UpdateCannonAiming();
+
 	// Sail helpers. Body-local centre of a sail's proxy (mast base + sail offset),
 	// and the sail's cosmetic/collision components (0 fore, 1 main, 2 mizzen).
 	FVector GetSailShapeCenterLocal(int32 SailIndex) const;
@@ -1058,16 +1152,27 @@ private:
 	UBox3DBoxShapeComponent* GetSailShapeComponent(int32 SailIndex) const;
 	TSoftObjectPtr<UStaticMesh> GetSailMeshOverride(int32 SailIndex) const;
 
-	/** Spawn a cosmetic APharaonImpactGlow at WorldPoint sized by breach tier, and
-	 *  keep at most MaxLiveGlows alive (oldest destroyed first). Pack-gated: a no-op
-	 *  wherever the UIMaterialLab pack is absent, so it never spawns in CI. */
-	void SpawnImpactGlow(const FVector& WorldPoint, int32 Tier);
+	/** Spawn a cosmetic floating damage number at WorldPoint reading DamageInt, sized
+	 *  by breach tier, keeping at most MaxDamageNumbers alive (oldest destroyed first).
+	 *  Always available (engine text font); own + enemy hits both show one. */
+	void SpawnDamageNumber(const FVector& WorldPoint, int32 Tier, int32 DamageInt);
 
-	/** Live impact glows spawned by this hull, tracked so the count stays capped. */
-	TArray<TWeakObjectPtr<APharaonImpactGlow>> LiveGlows;
+	/** Bound to Flooding->OnSinkingStateChanged: a ship that starts sinking pays out a
+	 *  deterministic ring of salvage casks (once). */
+	UFUNCTION()
+	void HandleSinkingStateChanged(bool bSinking);
 
-	/** Cap on simultaneously-live impact glows (keeps the screen clean). */
-	static constexpr int32 MaxLiveGlows = 8;
+	/** Live damage numbers spawned by this hull, tracked so the count stays capped. */
+	TArray<TWeakObjectPtr<APharaonDamageNumber>> LiveDamageNumbers;
+
+	/** Cap on simultaneously-live damage numbers (keeps the screen clean). */
+	static constexpr int32 MaxDamageNumbers = 8;
+
+	/** Number of salvage casks a sinking ship pays out. */
+	static constexpr int32 SinkingSalvageCasks = 3;
+
+	/** One-shot latch so the sinking payout fires once even if the state toggles. */
+	bool bPaidSinkingSalvage = false;
 
 	// Enhanced Input callbacks.
 	void OnSheet(const FInputActionValue& Value);
@@ -1106,7 +1211,29 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UPharaonSailHinge>> SailHinges;
 
+	// Dangling deck-part (wheel/anchor) hinge listeners, kept alive like SailHinges.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UPharaonSailHinge>> DeckPartHinges;
+
+	// Sim-clock auto-break countdowns for dangling deck-part joints: each joint's
+	// revolute pin is destroyed once its timer runs out (or a 2nd hit frees it first).
+	struct FDanglingJointBreak
+	{
+		TWeakObjectPtr<UBox3DRevoluteJointComponent> Joint;
+		float SecondsRemaining = 0.0f;
+	};
+	TArray<FDanglingJointBreak> DanglingJointBreaks;
+
 	// Cosmetic deck-gun meshes, rebuilt by RebuildCannonVisuals.
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> CannonVisuals;
+
+	// --- Aimed battery (designate-train-fire) state, per side (index 0 = port /
+	//     Side -1, index 1 = starboard / Side +1). Advanced on the fixed sim clock. ---
+	FVector PendingTarget[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	bool bHasPendingTarget[2] = { false, false };
+	// Per-gun trained aim (body-local unit dir) and per-volley fired latch, sized
+	// 2 * NumGunsPerSide at BeginPlay; slot = GunSlot(Side, GunIndex).
+	TArray<FVector> TrainedDirLocal;
+	TArray<bool> GunFiredThisVolley;
 };

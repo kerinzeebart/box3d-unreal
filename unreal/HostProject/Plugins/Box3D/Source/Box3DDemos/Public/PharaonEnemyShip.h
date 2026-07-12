@@ -39,6 +39,11 @@ class BOX3DDEMOS_API APharaonEnemyShip : public APharaonShipPawn
 public:
 	APharaonEnemyShip();
 
+	/** DEV: blow K hull chunks off near the bow — driven by the console command
+	 *  `Pharaon.BlowEnemyChunks [K]` (registered in the cpp). Manual visual
+	 *  verification of the GC chunk release without needing gunnery. */
+	void DebugBlowChunks(int32 K);
+
 	/** World point (cm) the AI steers toward when bHasWaypoint is true. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|AI")
 	FVector WaypointWorld = FVector::ZeroVector;

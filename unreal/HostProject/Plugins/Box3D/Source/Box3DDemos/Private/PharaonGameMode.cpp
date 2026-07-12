@@ -94,11 +94,21 @@ void APharaonGameMode::CreateCombatHUD()
 	{
 		return;
 	}
-	CombatHUD->SetTrackedShip(Ship);
+	// Track the local player's ACTUAL possessed pawn when it is a ship (the mission's
+	// Ship may be a different / not-yet-possessed hull — e.g. an enemy man-o'-war is
+	// also an APharaonShipPawn). The HUD also lazily re-resolves the possessed pawn
+	// each poll, so this is correct regardless of possession/mission-begin order.
+	APharaonShipPawn* HudShip = Cast<APharaonShipPawn>(PC->GetPawn());
+	if (!HudShip)
+	{
+		HudShip = Ship;
+	}
+	CombatHUD->SetTrackedShip(HudShip);
 
-	// Own-ship event feed: breaches + part fractures.
-	Ship->OnHullBreached.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleOwnHullBreached);
-	Ship->OnPartFractured.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleOwnPartFractured);
+	// Own-ship event feed: breaches + part fractures + salvage drops.
+	HudShip->OnHullBreached.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleOwnHullBreached);
+	HudShip->OnPartFractured.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleOwnPartFractured);
+	HudShip->OnSalvageDropped.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleSalvageDropped);
 
 	CombatHUD->AddToViewport();
 	UE_LOG(LogPharaon, Log, TEXT("MONTE CRISTO: COMBAT HUD ONLINE"));
@@ -303,6 +313,7 @@ void APharaonGameMode::RegisterEnemyShip(APharaonEnemyShip* Enemy)
 	{
 		Enemy->OnHullBreached.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleEnemyHullBreached);
 		Enemy->OnPartFractured.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleEnemyPartFractured);
+		Enemy->OnSalvageDropped.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleSalvageDropped);
 		Enemy->Flooding->OnSinkingStateChanged.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleEnemySinking);
 	}
 

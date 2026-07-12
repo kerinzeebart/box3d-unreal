@@ -80,6 +80,10 @@ public:
 	void HandleEnemyPartFractured(FName PartName);
 	UFUNCTION()
 	void HandleEnemySinking(bool bSinking);
+	/** Own- or enemy-ship salvage drop: pushes the Reason label ("SALVAGE IN THE
+	 *  WATER" / "CARGO OVERBOARD") straight to the feed. */
+	UFUNCTION()
+	void HandleSalvageDropped(FName Reason);
 
 	// --- Cached display values (updated by PollGameplay; read by tests) -------
 
