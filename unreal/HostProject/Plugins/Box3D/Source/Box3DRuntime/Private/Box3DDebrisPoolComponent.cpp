@@ -13,6 +13,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/PackageName.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
@@ -33,6 +34,25 @@ static int32 Box3DReadDebrisMaxActive()
 	return CVar ? CVar->GetInt() : MAX_int32;
 }
 
+// Null-safe soft-mesh resolve for the pool: loads a variant ONLY where its package
+// actually exists (the art pack ships in showcase projects, not CI). A raw
+// LoadSynchronous on a missing path warns loudly, so DoesPackageExist keeps CI logs
+// clean and returns nullptr for the engine-cube fallback. Runs at BeginPlay, not in
+// a constructor, so /Game loads are safe here.
+static UStaticMesh* Box3DResolveChunkMesh(const TSoftObjectPtr<UStaticMesh>& Soft)
+{
+	if (Soft.IsNull())
+	{
+		return nullptr;
+	}
+	const FString PackageName = Soft.ToSoftObjectPath().GetLongPackageName();
+	if (PackageName.IsEmpty() || !FPackageName::DoesPackageExist(PackageName))
+	{
+		return nullptr;
+	}
+	return Soft.LoadSynchronous();
+}
+
 UBox3DDebrisPoolComponent::UBox3DDebrisPoolComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
@@ -49,12 +69,22 @@ void UBox3DDebrisPoolComponent::BeginPlay()
 		return;
 	}
 
+	// Resolve the mesh variants ONCE (index-based assignment happens per chunk in
+	// SpawnChunkActor). Null entries fall back to the engine cube. Deterministic:
+	// no RNG, order matches ChunkMeshVariants.
+	ResolvedChunkMeshes.Reset();
+	ResolvedChunkMeshes.Reserve(ChunkMeshVariants.Num());
+	for (const TSoftObjectPtr<UStaticMesh>& Variant : ChunkMeshVariants)
+	{
+		ResolvedChunkMeshes.Add(Box3DResolveChunkMesh(Variant));
+	}
+
 	// Pre-spawn the whole pool now; the pool never allocates during play.
 	const int32 DesiredPool = FMath::Max(PoolSize, 1);
 	Chunks.Reserve(DesiredPool);
 	for (int32 i = 0; i < DesiredPool; ++i)
 	{
-		SpawnChunkActor();
+		SpawnChunkActor(i);
 	}
 
 	// Lifecycle runs on the deterministic sim clock, not engine time.
@@ -84,13 +114,20 @@ void UBox3DDebrisPoolComponent::EndPlay(const EEndPlayReason::Type EndPlayReason
 	Super::EndPlay(EndPlayReason);
 }
 
-int32 UBox3DDebrisPoolComponent::SpawnChunkActor()
+int32 UBox3DDebrisPoolComponent::SpawnChunkActor(int32 ChunkIndex)
 {
 	UWorld* World = GetWorld();
 	if (!World)
 	{
 		return INDEX_NONE;
 	}
+
+	// Deterministic per-chunk half-extent: a golden-ratio spread over
+	// [1-Jitter, 1+Jitter] keyed on the chunk index (no RNG), so a burst reads as a
+	// mix of sizes and a recorded run replays identically.
+	const float Jitter = FMath::Clamp(ChunkExtentJitter, 0.0f, 1.0f);
+	const float ExtentScale = 1.0f - Jitter + 2.0f * Jitter * FMath::Frac(ChunkIndex * 0.618f);
+	const FVector ChunkHalf = ChunkHalfExtentCm * ExtentScale;
 
 	const FTransform ParkXform(GetParkLocation());
 
@@ -111,27 +148,47 @@ int32 UBox3DDebrisPoolComponent::SpawnChunkActor()
 		Body->BodyType = EBox3DBodyType::Dynamic;
 	}
 
-	// Box collision shape sized to the chunk. Attached at the body's origin so
-	// the root-driving offset stays identity (see body component v1 trap).
+	// Box collision shape sized to this chunk (jittered). Attached at the body's
+	// origin so the root-driving offset stays identity (see body component v1 trap).
 	if (Body)
 	{
 		UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Actor);
-		Shape->HalfExtent = ChunkHalfExtentCm;
+		Shape->HalfExtent = ChunkHalf;
 		Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
 		Shape->RegisterComponent();
 	}
 
-	// Visual mesh (engine cube fallback), scaled to the chunk half extents.
+	// Visual mesh: an index-assigned variant when supplied (else the single
+	// ChunkMesh, else the engine cube). Fitted so its local bounds exactly match the
+	// chunk's half extents — this works uniformly for the cube (bounds extent 50 cm)
+	// and any variant, so the base scale is stored per chunk for the fade to reuse.
+	FVector BaseScale = FVector::OneVector;
 	if (UStaticMeshComponent* Mesh = Actor->GetMeshComponent())
 	{
-		UStaticMesh* MeshAsset = ChunkMesh
-			? ChunkMesh.Get()
-			: LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		UStaticMesh* MeshAsset = nullptr;
+		if (ResolvedChunkMeshes.Num() > 0)
+		{
+			MeshAsset = ResolvedChunkMeshes[ChunkIndex % ResolvedChunkMeshes.Num()]; // may be null (absent variant)
+		}
+		else if (ChunkMesh)
+		{
+			MeshAsset = ChunkMesh.Get();
+		}
+		if (!MeshAsset)
+		{
+			MeshAsset = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		}
 		if (MeshAsset)
 		{
 			Mesh->SetStaticMesh(MeshAsset);
-			// Engine cube spans 100 cm (50 cm half extent) per axis.
-			Mesh->SetRelativeScale3D(ChunkHalfExtentCm / 50.0);
+			// Fit the mesh's local bounds to the chunk box (per axis). GetExtent() is
+			// a half-extent, so ChunkHalf / MeshExtent maps bounds onto the box.
+			const FVector MeshExtent = MeshAsset->GetBoundingBox().GetExtent();
+			BaseScale = FVector(
+				MeshExtent.X > KINDA_SMALL_NUMBER ? ChunkHalf.X / MeshExtent.X : 1.0,
+				MeshExtent.Y > KINDA_SMALL_NUMBER ? ChunkHalf.Y / MeshExtent.Y : 1.0,
+				MeshExtent.Z > KINDA_SMALL_NUMBER ? ChunkHalf.Z / MeshExtent.Z : 1.0);
+			Mesh->SetRelativeScale3D(BaseScale);
 		}
 	}
 
@@ -141,6 +198,8 @@ int32 UBox3DDebrisPoolComponent::SpawnChunkActor()
 	Chunk.Actor = Actor;
 	Chunk.Body = Body;
 	Chunk.bActive = false;
+	Chunk.HalfExtent = ChunkHalf;
+	Chunk.BaseMeshScale = BaseScale;
 	const int32 Index = Chunks.Add(Chunk);
 
 	// Park it: disabled + hidden below the playfield.
@@ -173,7 +232,8 @@ void UBox3DDebrisPoolComponent::ActivateChunk(
 		Chunk.Actor->SetActorHiddenInGame(false);
 		if (UStaticMeshComponent* Mesh = Chunk.Actor->GetMeshComponent())
 		{
-			Mesh->SetRelativeScale3D(ChunkHalfExtentCm / 50.0);
+			// Restore the chunk's fitted base scale (a recycled chunk may have faded).
+			Mesh->SetRelativeScale3D(Chunk.BaseMeshScale);
 		}
 		// Teleport into the cluster. The body component write-back teleports the
 		// body, zeroes velocity, and wakes it -- so the launch velocity is set
@@ -347,12 +407,18 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 	const double Now = InSubsystem.GetSimTimeSeconds();
 	const double Lifetime = static_cast<double>(ActiveSeconds) + static_cast<double>(FadeSeconds);
 
+	// Gravity magnitude (cm/s^2) for the buoyancy weight, from the same world source
+	// the subsystem seeds physics gravity with (never a hardcoded 980 except when the
+	// world is gone). Deterministic — no wall-clock.
+	const UWorld* World = GetWorld();
+	const double GravityCmS2 = World ? FMath::Abs(static_cast<double>(World->GetGravityZ())) : 980.0;
+
 	for (int32 i = 0; i < Chunks.Num(); ++i)
 	{
 		FBox3DDebrisChunk& Chunk = Chunks[i];
 		if (!Chunk.bActive)
 		{
-			continue;
+			continue; // parked chunks are disabled at Z=-1e5 — never touch them
 		}
 
 		const double Age = Now - Chunk.SpawnSimTime;
@@ -362,6 +428,34 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 			continue;
 		}
 
+		// Floating wreckage: a simple deterministic buoyancy + drag on the ACTIVE
+		// chunk. This runs post-step (event dispatch), so the body-component force API
+		// is safe here (outside a simulation step). Off by default (bFloatDebris).
+		if (bFloatDebris && Chunk.Actor && Chunk.Body && Chunk.Body->HasValidBody())
+		{
+			const double CenterZ = Chunk.Actor->GetActorLocation().Z;
+			const double HalfZ = FMath::Max(1.0, Chunk.HalfExtent.Z);
+			// Submerged fraction of the chunk's vertical span below the water plane.
+			const double SubmergedFrac = FMath::Clamp(
+				(static_cast<double>(FloatWaterZ) - (CenterZ - HalfZ)) / (2.0 * HalfZ), 0.0, 1.0);
+			if (SubmergedFrac > 0.0)
+			{
+				const float Mass = Chunk.Body->GetBodyMass();
+				if (Mass > 0.0f)
+				{
+					const double Weight = static_cast<double>(Mass) * GravityCmS2; // kg*cm/s^2
+					// Up-force = factor * weight * submergedFrac; at factor 1.8 the net
+					// (up - weight) lifts a fully submerged chunk, so wood rides high.
+					FVector Force(0.0, 0.0, static_cast<double>(FloatBuoyancyFactor) * Weight * SubmergedFrac);
+					// Linear damp while submerged so a plunging chunk settles: force
+					// (kg*cm/s^2) = -Vel * FloatDragPerKg(1/s) * mass, scaled by draft.
+					const FVector Vel = Chunk.Body->GetLinearVelocity();
+					Force += -Vel * (static_cast<double>(FloatDragPerKg) * static_cast<double>(Mass) * SubmergedFrac);
+					Chunk.Body->AddForce(Force, /*bWake=*/true);
+				}
+			}
+		}
+
 		// Best-effort v1 fade: shrink the visual mesh over the fade window. The
 		// mesh is a non-colliding child, so this never perturbs the body pose.
 		if (FadeSeconds > 0.0f && Age > static_cast<double>(ActiveSeconds) && Chunk.Actor)
@@ -369,7 +463,7 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 			const float FadeT = FMath::Clamp(static_cast<float>((Age - ActiveSeconds) / FadeSeconds), 0.0f, 1.0f);
 			if (UStaticMeshComponent* Mesh = Chunk.Actor->GetMeshComponent())
 			{
-				Mesh->SetRelativeScale3D((ChunkHalfExtentCm / 50.0) * (1.0 - 0.9 * FadeT));
+				Mesh->SetRelativeScale3D(Chunk.BaseMeshScale * (1.0 - 0.9 * FadeT));
 			}
 		}
 	}

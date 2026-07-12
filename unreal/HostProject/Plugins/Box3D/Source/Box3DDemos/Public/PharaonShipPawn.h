@@ -125,9 +125,16 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UBox3DFloodingComponent> Flooding;
 
-	/** Pooled, deterministic splinter debris thrown by hull hits. */
+	/** Pooled, deterministic splinter debris thrown by hull hits (small wooden
+	 *  planks/boards/sticks; floats on the water). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UBox3DDebrisPoolComponent> Debris;
+
+	/** Second, coarser pool for BIG wreckage (barrels, crates, beams, oars) shed by
+	 *  medium/large breaches. Same component class as Debris — the wooden mesh set
+	 *  and float flag live on the component, so one class serves both. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UBox3DDebrisPoolComponent> HeavyDebris;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UStaticMeshComponent> KeelMesh;
@@ -300,9 +307,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail", meta = (ClampMin = "0", ClampMax = "1"))
 	float SailStallOffset = 0.3f;
 
-	/** How fast W/S trims the sail in/out (sail-setting units per second). */
+	/** How fast W/S trims the sail in/out (sail-setting units per second). Raised
+	 *  0.6 -> 1.4 per the FRACTURE playtest ("controls should feel more snappy and
+	 *  reactive"): at 0.6 the sail took ~1.7 s to go from furled to full, so the
+	 *  ship answered the throttle sluggishly; 1.4 sheets home in ~0.7 s. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Sail", meta = (ClampMin = "0"))
-	float SailTrimRate = 0.6f;
+	float SailTrimRate = 1.4f;
 
 	/** Arcade helm (Cannon-Fodder feel): mouse aims the guns, the ship sails
 	 *  around under the crosshair. When true, UpdateSail drives the hull straight
@@ -335,15 +345,20 @@ public:
 	 *  it, authority scales down linearly — no steerage way at rest. Lowered
 	 *  300 -> 150 per the control diagnosis: at the sluggish measured top speed
 	 *  the old 300 pinned the helm near ~43% authority, so a lower full-authority
-	 *  speed lets the ship answer the wheel much sooner. */
+	 *  speed lets the ship answer the wheel much sooner. Lowered again 150 -> 100 for
+	 *  the FRACTURE "snappy and reactive" pass: full rudder authority now arrives at
+	 *  cruising way instead of only near top speed. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "1"))
-	float RudderFullSpeedCmS = 150.0f;
+	float RudderFullSpeedCmS = 100.0f;
 
 	/** Arcade-helm rudder authority floor [0,1]: in arcade mode the speed-gated
 	 *  factor is raised to at least this, so the wheel bites even at low way (the
-	 *  Cannon-Fodder "turn on a dime" feel). Ignored when bArcadeHelm is false. */
+	 *  Cannon-Fodder "turn on a dime" feel). Ignored when bArcadeHelm is false.
+	 *  Raised 0.6 -> 0.85 for the FRACTURE "snappy and reactive" pass: the wheel now
+	 *  bites hard immediately, so the ship turns crisply the instant you press A/D
+	 *  even from a standstill, rather than easing in with way. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Rudder", meta = (ClampMin = "0", ClampMax = "1"))
-	float ArcadeRudderFloor = 0.6f;
+	float ArcadeRudderFloor = 0.85f;
 
 	/** Absolute clamp on rudder yaw torque (UE units, kg*cm^2/s^2). Scaled up with
 	 *  RudderYawGain*Mass so it sits above the nominal full-helm torque (~2.7e12
@@ -411,11 +426,17 @@ public:
 
 	// --- Camera --------------------------------------------------------------
 
+	/** Chase-cam pitch (deg). Lowered -35 -> -28 for the FRACTURE "closer camera"
+	 *  pass: a flatter, lower angle sits nearer the water so hull impacts and
+	 *  floating debris read clearly instead of being viewed top-down. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Camera")
-	float CameraPitchDegrees = -35.0f;
+	float CameraPitchDegrees = -28.0f;
 
+	/** Chase-cam spring-arm length (cm). Brought in 8000 -> 5000 (~37% nearer) for
+	 *  the FRACTURE playtest ("make the camera closer to see the cool physics"): the
+	 *  breach splinters, wreckage and heel are now legible at combat range. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Camera", meta = (ClampMin = "0"))
-	float CameraDistance = 8000.0f;
+	float CameraDistance = 5000.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Camera", meta = (ClampMin = "0"))
 	float CameraLagSpeed = 3.0f;
@@ -609,15 +630,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
 	float BreachAreaLargeCm2 = 1200.0f;
 
-	/** Small/medium/large debris chunk counts thrown by a breach. */
+	/** Small/medium/large SPLINTER chunk counts thrown by a breach. Raised
+	 *  4/8/12 -> 6/12/18 for the FRACTURE playtest ("more damage bits fracture off"):
+	 *  the whole point of this pass is more visible wood at combat camera range. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
-	int32 BreachDebrisSmall = 4;
+	int32 BreachDebrisSmall = 6;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
-	int32 BreachDebrisMedium = 8;
+	int32 BreachDebrisMedium = 12;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
-	int32 BreachDebrisLarge = 12;
+	int32 BreachDebrisLarge = 18;
+
+	/** Small/medium/large BIG-piece (barrels/crates/beams) counts thrown from the
+	 *  HeavyDebris pool by a breach. Tier 1 stays splinters-only (0); a medium hit
+	 *  sheds 1 heavy piece, a large hit 3 — the "wood fractures off" reads at range. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	int32 HeavyDebrisSmall = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	int32 HeavyDebrisMedium = 1;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Damage", meta = (ClampMin = "0"))
+	int32 HeavyDebrisLarge = 3;
 
 	/** Number of hull breaches recorded this session (each hull hit past
 	 *  BreachSpeedSmall books one). Exposed for HUD/QA. */

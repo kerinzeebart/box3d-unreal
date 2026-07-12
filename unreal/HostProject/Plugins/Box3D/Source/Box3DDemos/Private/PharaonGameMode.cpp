@@ -47,9 +47,12 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 		WaterLevelZ = Ship->WaterLevelZ;
 		FluidDensity = Ship->FluidDensity;
 		InitialCargoCount = Ship->GetDeckCargo().Num();
-		// Own-ship breaches kick the sharp camera shake (juice hook; AddUnique so a
-		// re-armed mission does not stack bindings).
-		Ship->OnHullBreached.AddUniqueDynamic(this, &APharaonGameMode::HandleOwnShipBreached);
+		// FRACTURE playtest: "remove the unnecessary camera shake on impacts." The
+		// own-ship OnHullBreached -> HandleOwnShipBreached (sharp UPharaonBreachShake)
+		// binding is intentionally NOT armed here. The shake class and the hook stay
+		// in place for a later camera-system pass; only the trigger is removed. The
+		// gentle flood sway (UpdateOwnShipFloodJuice) is untouched — it signals
+		// flooding and reads well.
 	}
 	bMissionActive = true;
 

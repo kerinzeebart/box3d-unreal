@@ -119,6 +119,40 @@ APharaonShipPawn::APharaonShipPawn()
 	// Long splinter planks (vs the pool's 30 cm default): hull hits need to READ
 	// at ship-combat camera distances or the whole breach pipeline looks inert.
 	Debris->ChunkHalfExtentCm = FVector(60.0, 14.0, 9.0);
+	// Real wooden splinters (planks, boards, sticks). Soft paths live here in the
+	// demo, not in Box3DRuntime; index-assigned per chunk, null-safe on CI (engine
+	// cube fallback). The art pack ships only in the showcase (UMCP) project.
+	auto Wood = [](const TCHAR* Path) { return TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(Path)); };
+	Debris->ChunkMeshVariants = {
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_WoodBeam_00.SM_WoodBeam_00")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_WoodBeam_02.SM_WoodBeam_02")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_WoodBeam_04.SM_WoodBeam_04")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_WoodBeam_06.SM_WoodBeam_06")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_WoodBeam_08.SM_WoodBeam_08")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Pirate_Board_00.SM_Pirate_Board_00")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Board_01.SM_Board_01")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Sticks_Large_01.SM_Sticks_Large_01")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Sticks_Large_03.SM_Sticks_Large_03")),
+	};
+	// Wood floats: buoyancy at the ship's own waterline (refreshed in BeginPlay).
+	Debris->bFloatDebris = true;
+	Debris->FloatWaterZ = WaterLevelZ;
+
+	// Second pool for BIG wreckage — barrels, crates, beams, oars — shed by the
+	// heavier breaches. Same component class; only the size and mesh set differ.
+	HeavyDebris = CreateDefaultSubobject<UBox3DDebrisPoolComponent>(TEXT("HeavyDebris"));
+	HeavyDebris->PoolSize = 12;
+	HeavyDebris->ChunkHalfExtentCm = FVector(110.0, 26.0, 18.0);
+	HeavyDebris->ChunkMeshVariants = {
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Pirate_Barrel_00.SM_Pirate_Barrel_00")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Barrel_03.SM_Barrel_03")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Pirate_Crate_00.SM_Pirate_Crate_00")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_WoodBeam_01.SM_WoodBeam_01")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Pirate_CannonBall_Crate.SM_Pirate_CannonBall_Crate")),
+		Wood(TEXT("/Game/PharaonAssets/Meshes/Props/SM_Oar_00.SM_Oar_00")),
+	};
+	HeavyDebris->bFloatDebris = true;
+	HeavyDebris->FloatWaterZ = WaterLevelZ;
 
 	// Showcase art pack defaults (loaded only where the pack exists — see
 	// PharaonMeshFit; CI worlds keep the placeholder cubes).
@@ -293,6 +327,27 @@ void APharaonShipPawn::BeginPlay()
 	SpringArm->TargetArmLength = CameraDistance;
 	SpringArm->CameraLagSpeed = CameraLagSpeed;
 
+	// Float the wooden wreckage on the ship's own water surface. Read the SAME
+	// surface the buoyancy/flooding use (analytic plane in CI, rendered waves when a
+	// WaterBody exists), on the deterministic sim clock, so debris rides the water
+	// the hull rides. Falls back to WaterLevelZ set in the ctor if there is no
+	// buoyancy component.
+	float FloatZ = WaterLevelZ;
+	if (Buoyancy)
+	{
+		const UBox3DWorldSubsystem* Sub = GetSubsystem();
+		const float SimTime = Sub ? float(Sub->GetSimTimeSeconds()) : 0.0f;
+		FloatZ = Buoyancy->GetWaterSurfaceZ(GetActorLocation(), SimTime);
+	}
+	if (Debris)
+	{
+		Debris->FloatWaterZ = FloatZ;
+	}
+	if (HeavyDebris)
+	{
+		HeavyDebris->FloatWaterZ = FloatZ;
+	}
+
 	// Hull hits (rounds, ramming skiffs) drive the breach/debris/flooding pipeline.
 	if (Body)
 	{
@@ -307,17 +362,18 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	int32 Tier;
 	float HoleAreaCm2;
 	int32 DebrisCount;
+	int32 HeavyCount;
 	if (ApproachSpeedCmS >= BreachSpeedLarge)
 	{
-		Tier = 3; HoleAreaCm2 = BreachAreaLargeCm2; DebrisCount = BreachDebrisLarge;
+		Tier = 3; HoleAreaCm2 = BreachAreaLargeCm2; DebrisCount = BreachDebrisLarge; HeavyCount = HeavyDebrisLarge;
 	}
 	else if (ApproachSpeedCmS >= BreachSpeedMedium)
 	{
-		Tier = 2; HoleAreaCm2 = BreachAreaMediumCm2; DebrisCount = BreachDebrisMedium;
+		Tier = 2; HoleAreaCm2 = BreachAreaMediumCm2; DebrisCount = BreachDebrisMedium; HeavyCount = HeavyDebrisMedium;
 	}
 	else if (ApproachSpeedCmS >= BreachSpeedSmall)
 	{
-		Tier = 1; HoleAreaCm2 = BreachAreaSmallCm2; DebrisCount = BreachDebrisSmall;
+		Tier = 1; HoleAreaCm2 = BreachAreaSmallCm2; DebrisCount = BreachDebrisSmall; HeavyCount = HeavyDebrisSmall;
 	}
 	else
 	{
@@ -361,6 +417,12 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	if (Debris)
 	{
 		Debris->SpawnBurst(ImpactPoint, ImpactNormal, ImpactorVelCmS, DebrisCount);
+	}
+	// Bigger breaches also shed heavy wreckage (barrels/crates/beams), inheriting
+	// the impactor's velocity like the splinters. Tier 1 stays splinters-only.
+	if (HeavyDebris && HeavyCount > 0)
+	{
+		HeavyDebris->SpawnBurst(ImpactPoint, ImpactNormal, ImpactorVelCmS, HeavyCount);
 	}
 
 	// Book the absorbed impulse (kg*cm/s). A cannonball always carries mass; fall

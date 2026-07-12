@@ -32,6 +32,16 @@ struct FBox3DDebrisChunk
 	/** True while flying; false while parked (disabled + hidden). */
 	bool bActive = false;
 
+	/** This chunk's physics-box half extent (cm), fixed at pool build. Varies per
+	 *  chunk index via ChunkExtentJitter (deterministic, no RNG). Buoyancy reads
+	 *  its Z to find the submerged fraction. */
+	FVector HalfExtent = FVector::ZeroVector;
+
+	/** RelativeScale3D that fits this chunk's visual mesh to HalfExtent, fixed at
+	 *  pool build. The scale-shrink fade multiplies this base (variant meshes have
+	 *  different local bounds, so the base is per chunk, not a global cube ratio). */
+	FVector BaseMeshScale = FVector::OneVector;
+
 	/** Deterministic sim-clock time (GetSimTimeSeconds) when last activated. */
 	double SpawnSimTime = 0.0;
 
@@ -71,9 +81,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris")
 	FVector ChunkHalfExtentCm = FVector(30.0, 20.0, 8.0);
 
-	/** Visual mesh for chunks; the engine cube is used when unset. */
+	/** Visual mesh for chunks; the engine cube is used when unset and no variants
+	 *  are supplied. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris")
 	TObjectPtr<UStaticMesh> ChunkMesh = nullptr;
+
+	/** Optional per-chunk mesh variants (e.g. real wooden planks/barrels). When
+	 *  non-empty each pooled chunk is assigned variant ChunkIndex % Num at pool
+	 *  build (BeginPlay), resolved synchronously ONCE there. Assignment is
+	 *  index-based (no RNG), so a recorded run replays identically. Each is fitted
+	 *  to the chunk's physics box exactly as the cube is (bounds-matched to
+	 *  HalfExtent). Null-safe: a variant whose package is absent (CI / no art pack)
+	 *  falls back to the engine cube. This component keeps no art paths itself; the
+	 *  owner (e.g. a ship) fills this with its own showcase soft paths. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris")
+	TArray<TSoftObjectPtr<UStaticMesh>> ChunkMeshVariants;
+
+	/** Per-chunk half-extent variance [0..1] for a less uniform burst. Chunk i's
+	 *  physics box = ChunkHalfExtentCm * (1 - Jitter + 2*Jitter*frac(i*0.618)),
+	 *  fixed per chunk index at pool build (deterministic golden-ratio spread, no
+	 *  RNG). 0 = every chunk the nominal size. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0", ClampMax = "1"))
+	float ChunkExtentJitter = 0.35f;
 
 	/** Seconds a chunk flies at full opacity before it begins to fade. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0"))
@@ -90,6 +119,37 @@ public:
 	/** Half angle (degrees) of the scatter cone around the impact normal. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0", ClampMax = "89"))
 	float ConeHalfAngleDeg = 25.0f;
+
+	// --- Floating wreckage (wood floats; off by default so existing behavior is
+	//     byte-for-byte unchanged). Applied only to ACTIVE chunks, post-step, via
+	//     the body-component force API — never to parked chunks, never mid-step. ---
+
+	/** When true, active chunks get a simple deterministic buoyancy + drag each
+	 *  step so wooden wreckage floats instead of sinking. Default false preserves
+	 *  the original free-falling debris exactly. The owner sets this (and FloatWaterZ)
+	 *  from its own water surface; Runtime keeps no water knowledge by default. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float")
+	bool bFloatDebris = false;
+
+	/** World Z (cm) of the flat water surface used for the submerged-fraction test.
+	 *  Set by the owner from its buoyancy surface. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float")
+	float FloatWaterZ = 0.0f;
+
+	/** Buoyancy strength as a multiple of the chunk's own weight at full submersion.
+	 *  1 = neutrally buoyant; >1 = the net up-force lifts it (wood). At 1.8 a fully
+	 *  submerged chunk settles at ~1/1.8 = 56% draft, so it rides the surface
+	 *  decisively. Up-force = FloatBuoyancyFactor * (mass * g) * submergedFrac. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
+	float FloatBuoyancyFactor = 1.8f;
+
+	/** Per-second linear damping applied while submerged, so a chunk that plunges in
+	 *  settles instead of bobbing forever. Drag force (kg*cm/s^2) = -Vel(cm/s) *
+	 *  FloatDragPerKg * mass(kg); units are 1/s (an e-fold decay time of
+	 *  1/FloatDragPerKg seconds). Scaled by the submerged fraction so airborne
+	 *  chunks are undamped. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
+	float FloatDragPerKg = 0.8f;
 
 	/**
 	 * Activate Count chunks (clamped to PoolSize) as a burst at ImpactPoint.
@@ -119,8 +179,10 @@ protected:
 
 private:
 	/** Spawn one parked chunk actor (deferred so its box shape exists before the
-	 *  body is created). Returns INDEX_NONE on failure. */
-	int32 SpawnChunkActor();
+	 *  body is created). ChunkIndex is the index it will occupy in Chunks; it seeds
+	 *  the deterministic extent jitter and picks the mesh variant. Returns
+	 *  INDEX_NONE on failure. */
+	int32 SpawnChunkActor(int32 ChunkIndex);
 
 	/** Enable + teleport + launch a chunk; marks it active. */
 	void ActivateChunk(int32 ChunkIndex, const FVector& Location, const FVector& LaunchVelocity, const FVector& AngularVelocity, const FRotator& Rotation);
@@ -136,6 +198,11 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<FBox3DDebrisChunk> Chunks;
+
+	/** ChunkMeshVariants resolved to loaded meshes once at BeginPlay (index-parallel
+	 *  to ChunkMeshVariants; a null entry means that variant's package was absent). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMesh>> ResolvedChunkMeshes;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UBox3DWorldSubsystem> Subsystem = nullptr;

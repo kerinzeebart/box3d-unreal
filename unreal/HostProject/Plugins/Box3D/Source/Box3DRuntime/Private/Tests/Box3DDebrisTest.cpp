@@ -168,4 +168,77 @@ bool FBox3DDebrisInheritsVelocityTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// Floating wreckage: with bFloatDebris enabled and a water plane at FloatWaterZ, a
+// burst of chunks dropped just above the surface must SETTLE near the surface after
+// a few sim seconds instead of free-falling past it. Over 5 s a sinking chunk would
+// fall ~0.5*g*t^2 ~= 122 m below the start; a floating chunk stays within a metre or
+// so of the water. Default bFloatDebris=false is exercised by the other tests, which
+// keep passing — proof the new path is opt-in.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DDebrisFloatsWhenEnabledTest, "Box3D.Combat.DebrisFloatsWhenEnabled", Box3DDebrisTestFlags)
+bool FBox3DDebrisFloatsWhenEnabledTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeStartedWorld(TEXT("Box3DDebrisFloatsWhenEnabledTest"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			TearDownWorld(World);
+			return false;
+		}
+
+		const int32 PoolSize = 8;
+		UBox3DDebrisPoolComponent* Pool = MakePool(World, PoolSize);
+
+		// Enable floating on a flat water plane. Live-read each step, so setting them
+		// after RegisterComponent is fine.
+		const float WaterZ = 500.0f;
+		Pool->bFloatDebris = true;
+		Pool->FloatWaterZ = WaterZ;
+
+		// Burst all chunks just above the water with NO inherited velocity, so they
+		// start essentially at rest and gravity + buoyancy do the rest.
+		const FVector ImpactNormal(0, 0, 1);
+		const FVector Inherited(0, 0, 0);
+		const FVector ImpactPoint(0, 0, WaterZ + 100.0);
+		const int32 Spawned = Pool->SpawnBurst(ImpactPoint, ImpactNormal, Inherited, PoolSize);
+		bOk &= TestEqual(TEXT("Burst activated the whole pool"), Spawned, PoolSize);
+
+		// Step 5 sim seconds (300 fixed steps at 1/60). Buoyancy is applied post-step.
+		for (int32 Step = 0; Step < 300; ++Step)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		// Every still-active chunk must have settled near the water, not free-fallen.
+		int32 Checked = 0;
+		int32 Floating = 0;
+		double MinZ = TNumericLimits<double>::Max();
+		double MaxZ = -TNumericLimits<double>::Max();
+		for (TActorIterator<ABox3DBodyActor> It(World); It; ++It)
+		{
+			const double Z = It->GetActorLocation().Z;
+			if (Z < WaterZ - 50000.0)
+			{
+				continue; // a parked chunk (Z = -1e5); not part of this burst's live set
+			}
+			++Checked;
+			MinZ = FMath::Min(MinZ, Z);
+			MaxZ = FMath::Max(MaxZ, Z);
+			// Floating window: clearly above a free-fall (which would be ~ -11750 here)
+			// and not launched skyward. A sinking chunk fails the lower bound.
+			if (Z > double(WaterZ) - 1000.0 && Z < double(WaterZ) + 300.0)
+			{
+				++Floating;
+			}
+		}
+
+		bOk &= TestEqual(TEXT("Every burst chunk is still active/live"), Checked, PoolSize);
+		bOk &= TestEqual(FString::Printf(TEXT("Every chunk floats near the water (min %.0f, max %.0f, water %.0f)"),
+			MinZ, MaxZ, WaterZ), Floating, PoolSize);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
