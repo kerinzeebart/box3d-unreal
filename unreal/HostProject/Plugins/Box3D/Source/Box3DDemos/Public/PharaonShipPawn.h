@@ -153,6 +153,47 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UStaticMeshComponent> HullMesh;
 
+	// --- Cosmetic ship parts (masts, sails, wheel, anchor). Attached to Body in
+	//     BODY space (X-forward); pack-safe (hidden when the art pack is absent,
+	//     no engine-cube fallback). Each detaches as a live Box3D body on fracture.
+	//     Sails attach to their MAST component so they detach with the mast. ---
+
+	/** Foremast (SM_ShipMast_00), stepped forward on the deck. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> ForeMastMesh;
+
+	/** Mainmast (SM_ShipMast_01), amidships. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> MainMastMesh;
+
+	/** Mizzenmast (SM_ShipMast_02), stepped aft. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> MizzenMastMesh;
+
+	/** Foresail (SM_ShipSail_00), attached to the foremast. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> ForeSailMesh;
+
+	/** Mainsail (SM_ShipSail_Open), attached to the mainmast. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> MainSailMesh;
+
+	/** Mizzensail (SM_ShipSail_01), attached to the mizzenmast. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> MizzenSailMesh;
+
+	/** Ship's wheel (SM_ShipWheel_00) on the sterncastle deck. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> WheelMesh;
+
+	/** Anchor (SM_Anchor_00) on the port bow flank — iron, SINKS when it detaches. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> AnchorMesh;
+
+	/** Anchor holder/cathead (SM_AnchorHolder_00), beside the anchor. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UStaticMeshComponent> AnchorHolderMesh;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<USpringArmComponent> SpringArm;
 
@@ -211,6 +252,121 @@ public:
 	 *  body origin after the yaw. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Hull")
 	FVector MeshRelativeLocation = FVector(-1222.8, 0.0, -663.9);
+
+	// --- Ship-part meshes + placement (all pack-safe soft paths; offsets are
+	//     BODY-space, X-forward, cm, eyeballable in the editor without recompiling) -
+
+	/** Foremast mesh (default /Game/PharaonAssets/Meshes/Ship/SM_ShipMast_00). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> ForeMastMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> MainMastMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> MizzenMastMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> ForeSailMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> MainSailMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> MizzenSailMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> WheelMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> AnchorMeshOverride;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	TSoftObjectPtr<UStaticMesh> AnchorHolderMeshOverride;
+
+	/** Foremast base, body-local (cm). Default steps it forward ~+0.30*KeelHalf.X,
+	 *  base at the deck top (+KeelHalf.Z). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector ForeMastOffset = FVector(875.0, 0.0, 484.0);
+
+	/** Mainmast base amidships, on the deck top. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector MainMastOffset = FVector(0.0, 0.0, 484.0);
+
+	/** Mizzenmast base aft (~-0.32*KeelHalf.X), on the deck top. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector MizzenMastOffset = FVector(-934.0, 0.0, 484.0);
+
+	/** Ship's wheel on the sterncastle deck (body-local, cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector WheelOffset = FVector(-2043.0, 0.0, 1145.0);
+
+	/** Anchor on the port bow flank (body-local, cm; port is -Y, bow is +X). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector AnchorOffset = FVector(2188.0, -812.0, 200.0);
+
+	/** Sail offset relative to its MAST component (cm), so each sail rides its mast. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector SailRelativeOffset = FVector(0.0, 0.0, 1400.0);
+
+	/** Anchor-holder offset relative to the ANCHOR component (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector AnchorHolderRelativeOffset = FVector(0.0, 60.0, 0.0);
+
+	/** Per-part-type local rotation of the mesh asset in its own frame (art packs
+	 *  disagree on which axis a part points along). Defaults are sensible; tune in
+	 *  the editor. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FRotator MastMeshRelativeRotation = FRotator::ZeroRotator;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FRotator SailMeshRelativeRotation = FRotator::ZeroRotator;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FRotator WheelMeshRelativeRotation = FRotator::ZeroRotator;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FRotator AnchorMeshRelativeRotation = FRotator::ZeroRotator;
+
+	// --- Fracture: parts detach as live Box3D bodies under damage ------------
+
+	/** Fraction of HullDamageThreshold between successive part fractures: every time
+	 *  accumulated HullDamage crosses the next multiple of
+	 *  (HullDamageThreshold * FracturePerDamageFrac), the next intact part in table
+	 *  order (0 fore mast, 1 mizzen mast, 2 main mast, 3 wheel, 4 anchor) detaches.
+	 *  Deterministic, no RNG. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture", meta = (ClampMin = "0.01", ClampMax = "1"))
+	float FracturePerDamageFrac = 0.18f;
+
+	/** Outward (from ship centre / breach) kick speed added to a detached part, cm/s. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture", meta = (ClampMin = "0"))
+	float FractureOutwardKickCmS = 500.0f;
+
+	/** Upward kick speed added to a detached part, cm/s. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture", meta = (ClampMin = "0"))
+	float FractureUpKickCmS = 350.0f;
+
+	/** Density of a WOOD part's collision box (kg/m^3). Below FluidDensity so the
+	 *  detached mast/sail/wheel floats and bobs (like the deck crates). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture", meta = (ClampMin = "0"))
+	float FractureWoodDensity = 400.0f;
+
+	/** Density of the IRON anchor's collision box (kg/m^3). Above FluidDensity and
+	 *  with no buoyancy component, so it sinks. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture", meta = (ClampMin = "0"))
+	float FractureIronDensity = 7800.0f;
+
+	/** Collision-box half extents (cm) of a detached MAST (+its sail) body. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
+	FVector FractureMastHalfExtent = FVector(80.0, 80.0, 1400.0);
+
+	/** Collision-box half extents (cm) of the detached WHEEL body. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
+	FVector FractureWheelHalfExtent = FVector(120.0, 30.0, 120.0);
+
+	/** Collision-box half extents (cm) of the detached ANCHOR (+holder) body. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
+	FVector FractureAnchorHalfExtent = FVector(90.0, 40.0, 130.0);
 
 	/** Keel mass density (kg/m^3). The dominant draft control: lower = floats
 	 *  higher. Resting keel submersion ~= (keel mass + superstructure) /
@@ -685,6 +841,39 @@ public:
 	 *  count how many have gone overboard. */
 	const TArray<TWeakObjectPtr<ABox3DBodyActor>>& GetDeckCargo() const { return DeckCargo; }
 
+	// --- Fracture: detach a cosmetic part as a live Box3D body ----------------
+
+	/** Number of fracturable ship parts (fixed table: 0 fore mast, 1 mizzen mast,
+	 *  2 main mast, 3 wheel, 4 anchor). */
+	static constexpr int32 NumShipParts = 5;
+
+	/** Detach ship part PartIndex: hide its cosmetic component(s) and spawn ONE
+	 *  ABox3DBodyActor at the part's world transform carrying the part's mesh and a
+	 *  box collision shape (wood floats via a buoyancy component; the iron anchor
+	 *  sinks). The spawned body gets the ship's current velocity plus ImpulseDirCmS
+	 *  (a deterministic outward+up kick, cm/s). Idempotent: a part already fractured
+	 *  is a no-op. Spawns a persistent world actor (not pooled). Safe post-step
+	 *  (event dispatch): it only hides components and spawns actors. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	void FractureShipPart(int32 PartIndex, const FVector& ImpulseDirCmS);
+
+	/** True once part PartIndex has detached. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	bool IsPartFractured(int32 PartIndex) const
+	{
+		return PartFractured.IsValidIndex(PartIndex) && PartFractured[PartIndex];
+	}
+
+	/** The detached body actor for PartIndex, or null if that part is still intact. */
+	ABox3DBodyActor* GetFracturedPartActor(int32 PartIndex) const
+	{
+		return FracturedPartActors.IsValidIndex(PartIndex) ? FracturedPartActors[PartIndex].Get() : nullptr;
+	}
+
+	/** How many parts have detached so far. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	int32 GetFracturedPartCount() const;
+
 protected:
 	virtual void BeginPlay() override;
 
@@ -694,6 +883,24 @@ private:
 	/** Show ShipMeshOverride on HullMesh (loaded, oriented) and hide the cubes,
 	 *  or show the placeholder cubes when no override is set. */
 	void ApplyShipMesh();
+	/** Load + place the cosmetic ship parts (masts/sails/wheel/anchor); hide any
+	 *  whose art is absent (CI). Never in the CDO ctor. */
+	void ApplyShipParts();
+	/** Advance the deterministic damage-driven fracture pipeline: fracture the next
+	 *  intact part in table order for each newly crossed damage multiple. */
+	void UpdateDamageFractures();
+	/** Fracture the next intact part (bMastsOnly restricts to parts 0..2); returns
+	 *  the part index fractured, or INDEX_NONE if none remain. BreachDir biases the
+	 *  outward kick (zero => use the part's own outward-from-centre direction). */
+	int32 FractureNextIntactPart(bool bMastsOnly, const FVector& BreachDir);
+	/** Deterministic outward+up kick velocity (cm/s) for a part, biased by BreachDir. */
+	FVector ComputePartKick(int32 PartIndex, const FVector& BreachDir) const;
+	/** The cosmetic component(s) of a part (primary first), for hide + transform. */
+	void GetPartComponents(int32 PartIndex, TArray<UStaticMeshComponent*>& OutComps) const;
+	/** Per-part config: soft mesh path, wood/iron flag, collision half extent. */
+	TSoftObjectPtr<UStaticMesh> GetPartBodyMesh(int32 PartIndex) const;
+	bool IsPartWood(int32 PartIndex) const;
+	FVector GetPartHalfExtent(int32 PartIndex) const;
 	void ConfigureBuoyancy();
 	void BuildDefaultInput();
 	void UpdateCamera();
@@ -755,6 +962,13 @@ private:
 
 	// Deck cargo spawned via SpawnDeckCargo, tracked for the loss condition.
 	TArray<TWeakObjectPtr<ABox3DBodyActor>> DeckCargo;
+
+	// Fracture state. PartFractured[i]/FracturedPartActors[i] are sized NumShipParts
+	// at BeginPlay. DamageFracturesTriggered is how many damage multiples have been
+	// consumed (so re-crossing an already-passed threshold never re-fractures).
+	TArray<bool> PartFractured;
+	TArray<TWeakObjectPtr<ABox3DBodyActor>> FracturedPartActors;
+	int32 DamageFracturesTriggered = 0;
 
 	// Cosmetic deck-gun meshes, rebuilt by RebuildCannonVisuals.
 	UPROPERTY(Transient)

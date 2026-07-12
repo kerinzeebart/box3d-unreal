@@ -405,7 +405,23 @@ int32 UBox3DDebrisPoolComponent::GetActiveCount() const
 void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem, int64 /*StepIndex*/)
 {
 	const double Now = InSubsystem.GetSimTimeSeconds();
-	const double Lifetime = static_cast<double>(ActiveSeconds) + static_cast<double>(FadeSeconds);
+	// Lifetime + fade-start: when LifeSeconds > 0 the chunk lives LifeSeconds and
+	// its visual shrink only begins at FadeStartFraction*LifeSeconds (the last slice
+	// of life), so persistent floating wreckage bobs at full size and only shrinks
+	// right before reclaim. LifeSeconds == 0 keeps the legacy behaviour exactly:
+	// fade over the last FadeSeconds of an ActiveSeconds+FadeSeconds lifetime.
+	double Lifetime, FadeStart;
+	if (LifeSeconds > 0.0f)
+	{
+		Lifetime = static_cast<double>(LifeSeconds);
+		FadeStart = static_cast<double>(LifeSeconds) * FMath::Clamp(static_cast<double>(FadeStartFraction), 0.0, 1.0);
+	}
+	else
+	{
+		Lifetime = static_cast<double>(ActiveSeconds) + static_cast<double>(FadeSeconds);
+		FadeStart = static_cast<double>(ActiveSeconds);
+	}
+	const double FadeWindow = Lifetime - FadeStart;
 
 	// Gravity magnitude (cm/s^2) for the buoyancy weight, from the same world source
 	// the subsystem seeds physics gravity with (never a hardcoded 980 except when the
@@ -431,7 +447,9 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 		// Floating wreckage: a simple deterministic buoyancy + drag on the ACTIVE
 		// chunk. This runs post-step (event dispatch), so the body-component force API
 		// is safe here (outside a simulation step). Off by default (bFloatDebris).
-		if (bFloatDebris && Chunk.Actor && Chunk.Body && Chunk.Body->HasValidBody())
+		// Deterministic sink mix: chunks at a SinkEveryNth index get NO float force,
+		// so they sink like the iron in a wooden wreck field (index-based, no RNG).
+		if (bFloatDebris && !ChunkSinks(i) && Chunk.Actor && Chunk.Body && Chunk.Body->HasValidBody())
 		{
 			const double CenterZ = Chunk.Actor->GetActorLocation().Z;
 			const double HalfZ = FMath::Max(1.0, Chunk.HalfExtent.Z);
@@ -456,11 +474,13 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 			}
 		}
 
-		// Best-effort v1 fade: shrink the visual mesh over the fade window. The
-		// mesh is a non-colliding child, so this never perturbs the body pose.
-		if (FadeSeconds > 0.0f && Age > static_cast<double>(ActiveSeconds) && Chunk.Actor)
+		// Best-effort v1 fade: shrink the visual mesh over the fade window (the last
+		// slice of life). The mesh is a non-colliding child, so this never perturbs
+		// the body pose. With LifeSeconds set, FadeStart is late (FadeStartFraction of
+		// life), so floating planks keep full size while they bob.
+		if (FadeWindow > 0.0 && Age > FadeStart && Chunk.Actor)
 		{
-			const float FadeT = FMath::Clamp(static_cast<float>((Age - ActiveSeconds) / FadeSeconds), 0.0f, 1.0f);
+			const float FadeT = FMath::Clamp(static_cast<float>((Age - FadeStart) / FadeWindow), 0.0f, 1.0f);
 			if (UStaticMeshComponent* Mesh = Chunk.Actor->GetMeshComponent())
 			{
 				Mesh->SetRelativeScale3D(Chunk.BaseMeshScale * (1.0 - 0.9 * FadeT));

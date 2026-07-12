@@ -11,7 +11,6 @@
 #include "Box3DBodyComponent.h"
 #include "Box3DFloodingComponent.h"
 
-#include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
@@ -47,12 +46,10 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 		WaterLevelZ = Ship->WaterLevelZ;
 		FluidDensity = Ship->FluidDensity;
 		InitialCargoCount = Ship->GetDeckCargo().Num();
-		// FRACTURE playtest: "remove the unnecessary camera shake on impacts." The
-		// own-ship OnHullBreached -> HandleOwnShipBreached (sharp UPharaonBreachShake)
-		// binding is intentionally NOT armed here. The shake class and the hook stay
-		// in place for a later camera-system pass; only the trigger is removed. The
-		// gentle flood sway (UpdateOwnShipFloodJuice) is untouched — it signals
-		// flooding and reads well.
+		// SHIPFRACTURE playtest ("I can still see the camera shake"): ALL camera-shake
+		// juice is gone. No own-ship breach shake is bound, and the flood-sway loop —
+		// the persistent movement the player reported — is deleted entirely. The shake
+		// classes stay compiled but dormant for a later camera-system pass.
 	}
 	bMissionActive = true;
 
@@ -91,10 +88,6 @@ void APharaonGameMode::Tick(float DeltaSeconds)
 	{
 		UpdateWaves(DeltaSeconds);
 	}
-
-	// Continuous flooding sway runs off the own-ship flood volume, independent of
-	// the wave state (she can be foundering during an Intermission too).
-	UpdateOwnShipFloodJuice();
 }
 
 void APharaonGameMode::EnterState(EPharaonMissionState NewState)
@@ -240,14 +233,16 @@ int32 APharaonGameMode::GetLiveHostileCount() const
 	return Live;
 }
 
-// --- Combat juice: camera shake + kill-shot slow-mo -------------------------
-
-APlayerCameraManager* APharaonGameMode::GetOwnCameraManager() const
-{
-	const UWorld* World = GetWorld();
-	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
-	return PC ? PC->PlayerCameraManager : nullptr;
-}
+// --- Combat juice: kill-shot slow-mo ----------------------------------------
+// SHIPFRACTURE playtest ("I can still see the camera shake"): ALL camera-shake
+// juice is gone from the game mode. Both the own-ship breach kick and the
+// continuous flood-sway loop — the persistent movement the player reported — are
+// removed, call sites and all. The UPharaonShakePattern/UPharaonBreachShake/
+// UPharaonFloodSwayShake classes stay compiled (and are still referenced as the
+// CDO defaults of BreachShakeClass/FloodSwayShakeClass) but are now DORMANT: no
+// camera-shake call is issued anywhere. A later camera-system pass can re-wire
+// them. The kill-shot slow-mo below is unrelated (time dilation, not shake) and
+// is retained.
 
 void APharaonGameMode::RegisterEnemyShip(APharaonEnemyShip* Enemy)
 {
@@ -258,18 +253,6 @@ void APharaonGameMode::RegisterEnemyShip(APharaonEnemyShip* Enemy)
 	// The enemy's flooding crosses 0.5 capacity => she is going down => kill shot.
 	Enemy->Flooding->OnSinkingStateChanged.AddUniqueDynamic(this, &APharaonGameMode::HandleEnemySinking);
 	UE_LOG(LogPharaon, Log, TEXT("MONTE CRISTO FIRE CONTROL: HOSTILE MAN-O-WAR MARKED FOR THE KILL-SHOT DIRECTOR"));
-}
-
-void APharaonGameMode::HandleOwnShipBreached(FVector /*WorldPoint*/, int32 /*Tier*/, bool /*bBelowWaterline*/)
-{
-	if (!BreachShakeClass)
-	{
-		return;
-	}
-	if (APlayerCameraManager* CM = GetOwnCameraManager())
-	{
-		CM->StartCameraShake(BreachShakeClass, BreachShakeScale);
-	}
 }
 
 void APharaonGameMode::HandleEnemySinking(bool bSinking)
@@ -304,34 +287,6 @@ void APharaonGameMode::RestoreTimeDilation()
 	if (UWorld* World = GetWorld())
 	{
 		UGameplayStatics::SetGlobalTimeDilation(World, 1.0f);
-	}
-}
-
-void APharaonGameMode::UpdateOwnShipFloodJuice()
-{
-	if (!Ship || !Ship->Flooding)
-	{
-		return;
-	}
-	const bool bFlooding = Ship->Flooding->GetTotalFloodedLiters() > FloodSwayLitersThreshold;
-	APlayerCameraManager* CM = GetOwnCameraManager();
-
-	if (bFlooding && !bSwayActive)
-	{
-		if (CM && FloodSwayShakeClass)
-		{
-			FloodSwayInstance = CM->StartCameraShake(FloodSwayShakeClass, 1.0f);
-		}
-		bSwayActive = true;
-	}
-	else if (!bFlooding && bSwayActive)
-	{
-		if (CM && FloodSwayInstance)
-		{
-			CM->StopCameraShake(FloodSwayInstance, /*bImmediately*/ false);
-		}
-		FloodSwayInstance = nullptr;
-		bSwayActive = false;
 	}
 }
 

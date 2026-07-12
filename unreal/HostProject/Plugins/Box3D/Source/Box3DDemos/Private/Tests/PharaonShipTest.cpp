@@ -292,4 +292,96 @@ bool FPharaonDeckCargoTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// Damage-driven fracture: driving HullDamage past successive
+// (HullDamageThreshold * FracturePerDamageFrac) multiples detaches ship parts in
+// table order, each as a live Box3D body actor. Functional float/sink split: a
+// detached mast (wood + buoyancy) settles near the water while the detached anchor
+// (iron, no buoyancy) keeps descending. Art-pack-free: the parts spawn engine-cube
+// bodies in CI, so physics is identical with or without the showcase meshes.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonShipPartsFractureTest, "Box3D.Pharaon.ShipPartsFractureUnderDamage", PharaonShipTestFlags)
+bool FPharaonShipPartsFractureTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakePlayWorld(TEXT("PharaonShipPartsFracture"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownWorld(World); return false; }
+
+		APharaonShipPawn* Ship = SpawnShip(World, FVector(0, 0, 60.0), /*WaterLevelZ*/ 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship)) { TearDownWorld(World); return false; }
+		bOk &= TestTrue(TEXT("Body valid"), Ship->Body && Ship->Body->HasValidBody());
+
+		// Settle the hull briefly (no sail input).
+		Ship->SetSailSetting(0.0f);
+		Ship->SetRudderInput(0.0f);
+		StepShip(Ship, Sub, 60);
+
+		bOk &= TestEqual(TEXT("No parts fractured at start"), Ship->GetFracturedPartCount(), 0);
+
+		// Each ApplyHullDamage of one fracture-step crosses exactly one more damage
+		// multiple, so the k-th call detaches the k-th part (table order).
+		const float FractureStep = Ship->HullDamageThreshold * Ship->FracturePerDamageFrac;
+		bOk &= TestTrue(TEXT("Fracture step positive"), FractureStep > 0.0f);
+		for (int32 k = 1; k <= APharaonShipPawn::NumShipParts; ++k)
+		{
+			Ship->ApplyHullDamage(FractureStep * 1.01f);
+			bOk &= TestEqual(FString::Printf(TEXT("After %d crossings, %d parts detached"), k, k),
+				Ship->GetFracturedPartCount(), k);
+		}
+
+		// Every part detached as a live body actor with a valid Box3D body.
+		int32 ValidBodies = 0;
+		for (int32 i = 0; i < APharaonShipPawn::NumShipParts; ++i)
+		{
+			bOk &= TestTrue(FString::Printf(TEXT("Part %d flagged fractured"), i), Ship->IsPartFractured(i));
+			ABox3DBodyActor* PartActor = Ship->GetFracturedPartActor(i);
+			if (PartActor && PartActor->GetBodyComponent() && PartActor->GetBodyComponent()->HasValidBody())
+			{
+				++ValidBodies;
+			}
+			else
+			{
+				AddError(FString::Printf(TEXT("Part %d has no live body actor"), i));
+			}
+		}
+		bOk &= TestEqual(TEXT("All parts spawned live bodies"), ValidBodies, int32(APharaonShipPawn::NumShipParts));
+
+		// Fracturing again is idempotent — no duplicate bodies.
+		Ship->FractureShipPart(0, FVector(0, 0, 100));
+		bOk &= TestEqual(TEXT("Re-fracturing a detached part is a no-op"),
+			Ship->GetFracturedPartCount(), int32(APharaonShipPawn::NumShipParts));
+
+		// Functional float/sink split. Part 0 is a wood mast (buoyant); part 4 is the
+		// iron anchor (no buoyancy). Record start Z, then simulate.
+		ABox3DBodyActor* Mast = Ship->GetFracturedPartActor(0);
+		ABox3DBodyActor* Anchor = Ship->GetFracturedPartActor(4);
+		if (!TestNotNull(TEXT("Mast actor"), Mast) || !TestNotNull(TEXT("Anchor actor"), Anchor))
+		{
+			TearDownWorld(World);
+			return false;
+		}
+		const double AnchorStartZ = Anchor->GetActorLocation().Z;
+
+		// 10 s of simulation (buoyancy/gravity applied post-step).
+		for (int32 Step = 0; Step < 600; ++Step)
+		{
+			Sub->Tick(DT);
+		}
+
+		const double MastZ = Mast->GetActorLocation().Z;
+		const double AnchorZ = Anchor->GetActorLocation().Z;
+
+		// Water is at Z=0. The wood mast must NOT have sunk like a stone; the iron
+		// anchor must have descended well below the water and below the mast.
+		bOk &= TestTrue(FString::Printf(TEXT("Wood mast floats near water (Z=%.0f > -800)"), MastZ), MastZ > -800.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Iron anchor sinks below water (Z=%.0f < -1500)"), AnchorZ), AnchorZ < -1500.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Anchor descended from start (%.0f < %.0f)"), AnchorZ, AnchorStartZ),
+			AnchorZ < AnchorStartZ - 1000.0);
+		bOk &= TestTrue(FString::Printf(TEXT("Anchor sits well below the floating mast (%.0f << %.0f)"), AnchorZ, MastZ),
+			AnchorZ < MastZ - 800.0);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

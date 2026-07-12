@@ -100,6 +100,43 @@ APharaonShipPawn::APharaonShipPawn()
 	HullMesh->SetGenerateOverlapEvents(false);
 	HullMesh->SetVisibility(false);
 
+	// --- Cosmetic ship parts. Attached to Body (masts/wheel/anchor) or to their
+	//     mast/anchor (sails/holder). Pack-safe: no default mesh, hidden until
+	//     ApplyShipParts loads the art (never in this ctor). No collision/overlap. ---
+	auto MakePart = [this](const TCHAR* Name, USceneComponent* Parent) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* M = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+		M->SetupAttachment(Parent);
+		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		M->SetGenerateOverlapEvents(false);
+		M->SetVisibility(false);
+		return M;
+	};
+	ForeMastMesh = MakePart(TEXT("ForeMastMesh"), Body);
+	MainMastMesh = MakePart(TEXT("MainMastMesh"), Body);
+	MizzenMastMesh = MakePart(TEXT("MizzenMastMesh"), Body);
+	ForeSailMesh = MakePart(TEXT("ForeSailMesh"), ForeMastMesh);
+	MainSailMesh = MakePart(TEXT("MainSailMesh"), MainMastMesh);
+	MizzenSailMesh = MakePart(TEXT("MizzenSailMesh"), MizzenMastMesh);
+	WheelMesh = MakePart(TEXT("WheelMesh"), Body);
+	AnchorMesh = MakePart(TEXT("AnchorMesh"), Body);
+	AnchorHolderMesh = MakePart(TEXT("AnchorHolderMesh"), AnchorMesh);
+
+	// Showcase art-pack soft defaults (loaded only where the pack exists).
+	auto Ship = [](const TCHAR* Name) {
+		return TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
+			FString::Printf(TEXT("/Game/PharaonAssets/Meshes/Ship/%s.%s"), Name, Name)));
+	};
+	ForeMastMeshOverride = Ship(TEXT("SM_ShipMast_00"));
+	MainMastMeshOverride = Ship(TEXT("SM_ShipMast_01"));
+	MizzenMastMeshOverride = Ship(TEXT("SM_ShipMast_02"));
+	ForeSailMeshOverride = Ship(TEXT("SM_ShipSail_00"));
+	MainSailMeshOverride = Ship(TEXT("SM_ShipSail_Open"));
+	MizzenSailMeshOverride = Ship(TEXT("SM_ShipSail_01"));
+	WheelMeshOverride = Ship(TEXT("SM_ShipWheel_00"));
+	AnchorMeshOverride = Ship(TEXT("SM_Anchor_00"));
+	AnchorHolderMeshOverride = Ship(TEXT("SM_AnchorHolder_00"));
+
 	// --- Deterministic pontoon buoyancy. Grid/volume set in ConfigureBuoyancy. ---
 	Buoyancy = CreateDefaultSubobject<UBox3DBuoyancyComponent>(TEXT("Buoyancy"));
 
@@ -137,6 +174,12 @@ APharaonShipPawn::APharaonShipPawn()
 	// Wood floats: buoyancy at the ship's own waterline (refreshed in BeginPlay).
 	Debris->bFloatDebris = true;
 	Debris->FloatWaterZ = WaterLevelZ;
+	// Persistent wreckage: splinters linger 45 s (sim clock) and only shrink in the
+	// last 20% of life, so a floating plank bobs at full size instead of visibly
+	// dwindling. A deterministic float/sink mix (every 4th chunk sinks) reads as a
+	// wood/iron wreck field.
+	Debris->LifeSeconds = 45.0f;
+	Debris->SinkEveryNth = 4;
 
 	// Second pool for BIG wreckage — barrels, crates, beams, oars — shed by the
 	// heavier breaches. Same component class; only the size and mesh set differ.
@@ -153,6 +196,10 @@ APharaonShipPawn::APharaonShipPawn()
 	};
 	HeavyDebris->bFloatDebris = true;
 	HeavyDebris->FloatWaterZ = WaterLevelZ;
+	// Big wreckage also lingers 45 s with late fade; barrels/crates all float
+	// (SinkEveryNth = 0), so the heavy pieces bob rather than mix in sinkers.
+	HeavyDebris->LifeSeconds = 45.0f;
+	HeavyDebris->SinkEveryNth = 0;
 
 	// Showcase art pack defaults (loaded only where the pack exists — see
 	// PharaonMeshFit; CI worlds keep the placeholder cubes).
@@ -184,6 +231,7 @@ void APharaonShipPawn::OnConstruction(const FTransform& Transform)
 	Super::OnConstruction(Transform);
 	ApplyHullDimensions();
 	ApplyShipMesh();
+	ApplyShipParts();
 	RebuildCannonVisuals();
 }
 
@@ -282,6 +330,41 @@ void APharaonShipPawn::ApplyShipMesh()
 	}
 }
 
+void APharaonShipPawn::ApplyShipParts()
+{
+	// Place + load each cosmetic part. Loading is pack-safe (LoadIfPresent refuses in
+	// the CDO ctor and where the pack is absent): a part with no art stays hidden,
+	// but its component still carries its body-space transform so a fracture can
+	// spawn a body at the right place (engine-cube-free — CI keeps working).
+	auto Place = [](UStaticMeshComponent* M, const FVector& Loc, const FRotator& Rot,
+		const TSoftObjectPtr<UStaticMesh>& Soft)
+	{
+		if (!M)
+		{
+			return;
+		}
+		M->SetRelativeLocationAndRotation(Loc, Rot);
+		UStaticMesh* Mesh = PharaonMeshFit::LoadIfPresent(Soft);
+		if (Mesh)
+		{
+			M->SetStaticMesh(Mesh);
+			M->SetRelativeScale3D(FVector::OneVector);
+		}
+		M->SetVisibility(Mesh != nullptr);
+	};
+
+	Place(ForeMastMesh, ForeMastOffset, MastMeshRelativeRotation, ForeMastMeshOverride);
+	Place(MainMastMesh, MainMastOffset, MastMeshRelativeRotation, MainMastMeshOverride);
+	Place(MizzenMastMesh, MizzenMastOffset, MastMeshRelativeRotation, MizzenMastMeshOverride);
+	// Sails ride their mast (relative offset), so they detach with the mast.
+	Place(ForeSailMesh, SailRelativeOffset, SailMeshRelativeRotation, ForeSailMeshOverride);
+	Place(MainSailMesh, SailRelativeOffset, SailMeshRelativeRotation, MainSailMeshOverride);
+	Place(MizzenSailMesh, SailRelativeOffset, SailMeshRelativeRotation, MizzenSailMeshOverride);
+	Place(WheelMesh, WheelOffset, WheelMeshRelativeRotation, WheelMeshOverride);
+	Place(AnchorMesh, AnchorOffset, AnchorMeshRelativeRotation, AnchorMeshOverride);
+	Place(AnchorHolderMesh, AnchorHolderRelativeOffset, AnchorMeshRelativeRotation, AnchorHolderMeshOverride);
+}
+
 void APharaonShipPawn::ConfigureBuoyancy()
 {
 	if (!Buoyancy)
@@ -323,7 +406,13 @@ void APharaonShipPawn::BeginPlay()
 {
 	Super::BeginPlay();
 	ApplyHullDimensions();
+	ApplyShipParts();
 	ConfigureBuoyancy();
+
+	// Fracture bookkeeping: one slot per fracturable part.
+	PartFractured.Init(false, NumShipParts);
+	FracturedPartActors.Init(nullptr, NumShipParts);
+	DamageFracturesTriggered = 0;
 	SpringArm->TargetArmLength = CameraDistance;
 	SpringArm->CameraLagSpeed = CameraLagSpeed;
 
@@ -426,9 +515,20 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	}
 
 	// Book the absorbed impulse (kg*cm/s). A cannonball always carries mass; fall
-	// back to a nominal round if the impactor body is gone.
+	// back to a nominal round if the impactor body is gone. ApplyHullDamage also
+	// runs the damage-crossing fracture pipeline (deterministic, table order).
 	const float MassProxyKg = ImpactorMassKg > 0.0f ? ImpactorMassKg : 100.0f;
 	ApplyHullDamage(MassProxyKg * ApproachSpeedCmS);
+
+	// Tier-3 (large) breach: the big-hit payoff — immediately snap off the next
+	// intact MAST along the breach normal, on top of any damage-crossing fracture
+	// above. Safe post-step (event dispatch): only hides components + spawns actors.
+	if (Tier >= 3)
+	{
+		FVector BreachDir = ImpactNormal;
+		BreachDir.Z = 0.0;
+		FractureNextIntactPart(/*bMastsOnly*/ true, BreachDir);
+	}
 
 	// Combat juice: on top of the solver's real contact impulse, dump an extra
 	// exaggeration impulse along +ImpactNormal (the knock-back direction — the
@@ -903,6 +1003,10 @@ void APharaonShipPawn::ApplyHullDamage(float ReceivedImpulseMagnitude)
 		TEXT("MONTE CRISTO HULL HIT - ABSORBED %.0f kN*s, INTEGRITY %.0f%% (%.0f / %.0f)"),
 		FMath::Max(0.0f, ReceivedImpulseMagnitude) / 1000.0f, GetHullIntegrityPercent(),
 		HullDamage, HullDamageThreshold);
+
+	// Deterministic damage-driven fracture: each time HullDamage crosses the next
+	// multiple of (threshold * FracturePerDamageFrac), the next intact part detaches.
+	UpdateDamageFractures();
 }
 
 float APharaonShipPawn::GetHullIntegrityPercent() const
@@ -912,6 +1016,228 @@ float APharaonShipPawn::GetHullIntegrityPercent() const
 		return 0.0f;
 	}
 	return FMath::Clamp(100.0f * (1.0f - HullDamage / HullDamageThreshold), 0.0f, 100.0f);
+}
+
+// --- Fracture: parts detach as live Box3D bodies -----------------------------
+
+int32 APharaonShipPawn::GetFracturedPartCount() const
+{
+	int32 Count = 0;
+	for (bool b : PartFractured)
+	{
+		if (b)
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+void APharaonShipPawn::GetPartComponents(int32 PartIndex, TArray<UStaticMeshComponent*>& OutComps) const
+{
+	OutComps.Reset();
+	switch (PartIndex)
+	{
+	case 0: OutComps = { ForeMastMesh, ForeSailMesh }; break;
+	case 1: OutComps = { MizzenMastMesh, MizzenSailMesh }; break;
+	case 2: OutComps = { MainMastMesh, MainSailMesh }; break;
+	case 3: OutComps = { WheelMesh }; break;
+	case 4: OutComps = { AnchorMesh, AnchorHolderMesh }; break;
+	default: break;
+	}
+}
+
+TSoftObjectPtr<UStaticMesh> APharaonShipPawn::GetPartBodyMesh(int32 PartIndex) const
+{
+	switch (PartIndex)
+	{
+	case 0: return ForeMastMeshOverride;
+	case 1: return MizzenMastMeshOverride;
+	case 2: return MainMastMeshOverride;
+	case 3: return WheelMeshOverride;
+	case 4: return AnchorMeshOverride;
+	default: return TSoftObjectPtr<UStaticMesh>();
+	}
+}
+
+bool APharaonShipPawn::IsPartWood(int32 PartIndex) const
+{
+	// Masts (0..2) and wheel (3) are wood and float; the anchor (4) is iron and sinks.
+	return PartIndex >= 0 && PartIndex <= 3;
+}
+
+FVector APharaonShipPawn::GetPartHalfExtent(int32 PartIndex) const
+{
+	switch (PartIndex)
+	{
+	case 0: case 1: case 2: return FractureMastHalfExtent;
+	case 3: return FractureWheelHalfExtent;
+	case 4: return FractureAnchorHalfExtent;
+	default: return FVector(50.0, 50.0, 50.0);
+	}
+}
+
+FVector APharaonShipPawn::ComputePartKick(int32 PartIndex, const FVector& BreachDir) const
+{
+	// Outward direction: the breach normal when supplied (the part flies away from
+	// the hit), else radially out from the ship centre through the part. Deterministic.
+	FVector Outward = BreachDir;
+	Outward.Z = 0.0;
+	if (Outward.IsNearlyZero())
+	{
+		TArray<UStaticMeshComponent*> Comps;
+		GetPartComponents(PartIndex, Comps);
+		if (Comps.Num() > 0 && Comps[0])
+		{
+			Outward = Comps[0]->GetComponentLocation() - GetActorLocation();
+			Outward.Z = 0.0;
+		}
+	}
+	Outward = Outward.GetSafeNormal();
+	if (Outward.IsNearlyZero())
+	{
+		Outward = GetActorForwardVector();
+		Outward.Z = 0.0;
+		Outward = Outward.GetSafeNormal();
+	}
+	return Outward * FractureOutwardKickCmS + FVector(0.0, 0.0, 1.0) * FractureUpKickCmS;
+}
+
+int32 APharaonShipPawn::FractureNextIntactPart(bool bMastsOnly, const FVector& BreachDir)
+{
+	const int32 Last = bMastsOnly ? 2 : (NumShipParts - 1);
+	for (int32 i = 0; i <= Last; ++i)
+	{
+		if (!(PartFractured.IsValidIndex(i) && PartFractured[i]))
+		{
+			FractureShipPart(i, ComputePartKick(i, BreachDir));
+			return i;
+		}
+	}
+	return INDEX_NONE;
+}
+
+void APharaonShipPawn::UpdateDamageFractures()
+{
+	const float Step = HullDamageThreshold * FracturePerDamageFrac;
+	if (Step <= 0.0f)
+	{
+		return;
+	}
+	const int32 Crossed = FMath::FloorToInt(HullDamage / Step);
+	// Each newly crossed multiple detaches the next intact part in table order.
+	// The counter advances even when no parts remain, so re-crossing a passed
+	// threshold never re-fires.
+	while (DamageFracturesTriggered < Crossed)
+	{
+		++DamageFracturesTriggered;
+		FractureNextIntactPart(/*bMastsOnly*/ false, FVector::ZeroVector);
+	}
+}
+
+void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseDirCmS)
+{
+	if (PartIndex < 0 || PartIndex >= NumShipParts)
+	{
+		return;
+	}
+	// Lazy-size the state (FractureShipPart may be driven directly by tests before
+	// or independent of BeginPlay).
+	if (PartFractured.Num() < NumShipParts)
+	{
+		PartFractured.Init(false, NumShipParts);
+	}
+	if (FracturedPartActors.Num() < NumShipParts)
+	{
+		FracturedPartActors.Init(nullptr, NumShipParts);
+	}
+	if (PartFractured[PartIndex])
+	{
+		return; // already detached
+	}
+
+	UWorld* World = GetWorld();
+	TArray<UStaticMeshComponent*> Comps;
+	GetPartComponents(PartIndex, Comps);
+	if (!World || Comps.Num() == 0 || !Comps[0])
+	{
+		return;
+	}
+
+	// World transform of the part (valid even when the art is absent/hidden — the
+	// component still carries its body-space offset).
+	const FTransform PartXf = Comps[0]->GetComponentTransform();
+	const FVector ShipVel = (Body && Body->HasValidBody()) ? Body->GetLinearVelocity() : FVector::ZeroVector;
+	const FVector HalfExtent = GetPartHalfExtent(PartIndex);
+	const bool bWood = IsPartWood(PartIndex);
+
+	ABox3DBodyActor* Part = World->SpawnActorDeferred<ABox3DBodyActor>(
+		ABox3DBodyActor::StaticClass(), PartXf);
+	if (!Part)
+	{
+		return;
+	}
+	Part->GetBodyComponent()->BodyType = EBox3DBodyType::Dynamic;
+	Part->GetBodyComponent()->bEnableSleep = true;
+	// Ship velocity + a deterministic outward+up kick, set before FinishSpawning.
+	Part->GetBodyComponent()->InitialLinearVelocity = ShipVel + ImpulseDirCmS;
+
+	// Visual mesh: the part's art fitted to the collision box, else an engine cube
+	// scaled to it (debris-style CI fallback). ABox3DBodyActor's body is its own
+	// root, so the mesh is visual-only and never auto-derives a shape — collision
+	// comes from the explicit box below.
+	if (UStaticMeshComponent* Mesh = Part->GetMeshComponent())
+	{
+		if (!PharaonMeshFit::ApplyFitted(Mesh, GetPartBodyMesh(PartIndex), HalfExtent, FVector::ZeroVector))
+		{
+			if (UStaticMesh* Cube = FindCube())
+			{
+				Mesh->SetStaticMesh(Cube);
+				Mesh->SetRelativeScale3D(HalfExtent * 2.0 / 100.0);
+			}
+		}
+	}
+
+	// Explicit collision box: wood density < FluidDensity floats, iron density sinks.
+	UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Part);
+	Shape->HalfExtent = HalfExtent;
+	Shape->Density = bWood ? FractureWoodDensity : FractureIronDensity;
+	Shape->Friction = HullFriction;
+	Shape->AttachToComponent(Part->GetBodyComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+	Shape->RegisterComponent();
+
+	// Wood floats: a buoyancy component bound to the ship's own water surface (same
+	// as the deck crates). The iron anchor gets none, so it sinks.
+	if (bWood)
+	{
+		UBox3DBuoyancyComponent* PartBuoyancy = NewObject<UBox3DBuoyancyComponent>(Part);
+		PartBuoyancy->SurfaceMode = WaterSurfaceMode;
+		PartBuoyancy->WaterLevelZ = WaterLevelZ;
+		PartBuoyancy->FluidDensity = FluidDensity;
+		PartBuoyancy->AutoSampleGrid = FIntPoint(2, 2);
+		PartBuoyancy->LinearDragCoefficient = 4000.0f;
+		PartBuoyancy->AngularDragCoefficient = 2000.0f;
+		PartBuoyancy->RegisterComponent();
+	}
+
+	Part->FinishSpawning(PartXf);
+
+	// Hide the cosmetic component(s): the live body has taken their place.
+	for (UStaticMeshComponent* M : Comps)
+	{
+		if (M)
+		{
+			M->SetVisibility(false);
+		}
+	}
+
+	PartFractured[PartIndex] = true;
+	FracturedPartActors[PartIndex] = Part;
+
+	UE_LOG(LogPharaon, Warning,
+		TEXT("MONTE CRISTO FRACTURE - PART %d DETACHED (%s), %d/%d PARTS GONE"),
+		PartIndex, bWood ? TEXT("WOOD/FLOATS") : TEXT("IRON/SINKS"),
+		GetFracturedPartCount(), int32(NumShipParts));
 }
 
 int32 APharaonShipPawn::SpawnDeckCargo(int32 Count)

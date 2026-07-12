@@ -10,7 +10,6 @@ class APharaonShipPawn;
 class APharaonAttackBoat;
 class APharaonEnemyShip;
 class UCameraShakeBase;
-class APlayerCameraManager;
 
 /** Mission phases of the Operation Pharaon defense loop. */
 UENUM(BlueprintType)
@@ -105,27 +104,23 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Pharaon|Mission")
 	FPharaonMissionStateChanged OnMissionStateChanged;
 
-	// --- Combat juice (camera shake + kill-shot slow-mo) ---------------------
-	// C++ ships the hooks and the shakes; sounds/Niagara stay Blueprint bindings
-	// on the ship/flooding dispatchers (OnHullBreached, OnSinkingStateChanged).
+	// --- Combat juice (kill-shot slow-mo) ------------------------------------
+	// SHIPFRACTURE playtest: ALL camera-shake juice is removed from the game mode
+	// (no shake call sites remain anywhere). The breach-shake and flood-sway classes
+	// stay compiled but DORMANT — referenced only as the CDO defaults below so they
+	// keep shipping for a later camera-system pass. Sounds/Niagara stay Blueprint
+	// bindings on the ship/flooding dispatchers.
 
-	/** Sharp shake played on the OWN ship's OnHullBreached (defaults to
-	 *  UPharaonBreachShake; artists can swap it in the CDO / a BP subclass). */
+	/** DORMANT (no longer triggered): sharp shake formerly played on the OWN ship's
+	 *  OnHullBreached. Kept as a CDO default so UPharaonBreachShake keeps shipping. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Juice")
 	TSubclassOf<UCameraShakeBase> BreachShakeClass;
 
-	/** Low continuous sway looped while the OWN ship is flooding (defaults to
-	 *  UPharaonFloodSwayShake). */
+	/** DORMANT (no longer triggered): low continuous sway formerly looped while the
+	 *  OWN ship flooded — the persistent movement the SHIPFRACTURE playtest reported.
+	 *  Kept as a CDO default so UPharaonFloodSwayShake keeps shipping. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Juice")
 	TSubclassOf<UCameraShakeBase> FloodSwayShakeClass;
-
-	/** Scale of the breach shake. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Juice", meta = (ClampMin = "0"))
-	float BreachShakeScale = 1.0f;
-
-	/** Flooded-water volume (liters) above which the own-ship sway loop plays. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Juice", meta = (ClampMin = "0"))
-	float FloodSwayLitersThreshold = 50.0f;
 
 	/** Global time dilation held during the kill-shot slow-mo (< 1 = slower). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Juice", meta = (ClampMin = "0.05", ClampMax = "1"))
@@ -168,18 +163,12 @@ private:
 	int32 CountOverboardCargo() const;
 	bool CheckLoseConditions(float DeltaSeconds);
 
-	// --- Juice plumbing ------------------------------------------------------
-	/** Own-ship breach -> sharp camera shake. */
-	UFUNCTION()
-	void HandleOwnShipBreached(FVector WorldPoint, int32 Tier, bool bBelowWaterline);
+	// --- Juice plumbing (kill-shot slow-mo only; camera shake removed) -------
 	/** Enemy man-o'-war crossed into sinking -> kill-shot slow-mo. */
 	UFUNCTION()
 	void HandleEnemySinking(bool bSinking);
-	/** Poll own-ship flooding each frame and run the continuous sway loop. */
-	void UpdateOwnShipFloodJuice();
 	/** Timer callback: restore normal global time after the slow-mo. */
 	void RestoreTimeDilation();
-	APlayerCameraManager* GetOwnCameraManager() const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<APharaonShipPawn> Ship;
@@ -187,12 +176,7 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<APharaonAttackBoat>> ActiveBoats;
 
-	// Live sway-loop instance (own ship flooding), so it can be stopped.
-	UPROPERTY(Transient)
-	TObjectPtr<UCameraShakeBase> FloodSwayInstance;
-
 	FTimerHandle SlowMoTimerHandle;
-	bool bSwayActive = false;
 
 	EPharaonMissionState State = EPharaonMissionState::Patrol;
 	int32 CurrentWave = 0;

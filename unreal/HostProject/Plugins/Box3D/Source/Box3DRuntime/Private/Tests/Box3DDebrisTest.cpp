@@ -170,10 +170,12 @@ bool FBox3DDebrisInheritsVelocityTest::RunTest(const FString& Parameters)
 
 // Floating wreckage: with bFloatDebris enabled and a water plane at FloatWaterZ, a
 // burst of chunks dropped just above the surface must SETTLE near the surface after
-// a few sim seconds instead of free-falling past it. Over 5 s a sinking chunk would
-// fall ~0.5*g*t^2 ~= 122 m below the start; a floating chunk stays within a metre or
-// so of the water. Default bFloatDebris=false is exercised by the other tests, which
-// keep passing — proof the new path is opt-in.
+// a few sim seconds instead of free-falling past it. This also covers the ship
+// wreckage config: LifeSeconds=45 with late fade (shrink only in the last 20% of
+// life, so chunks must NOT have shrunk at 5 s), and the deterministic SinkEveryNth
+// mix (every 4th chunk gets NO float force and descends, the rest settle). Default
+// bFloatDebris=false is exercised by the other tests, which keep passing — proof the
+// new path is opt-in.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DDebrisFloatsWhenEnabledTest, "Box3D.Combat.DebrisFloatsWhenEnabled", Box3DDebrisTestFlags)
 bool FBox3DDebrisFloatsWhenEnabledTest::RunTest(const FString& Parameters)
 {
@@ -190,11 +192,16 @@ bool FBox3DDebrisFloatsWhenEnabledTest::RunTest(const FString& Parameters)
 		const int32 PoolSize = 8;
 		UBox3DDebrisPoolComponent* Pool = MakePool(World, PoolSize);
 
-		// Enable floating on a flat water plane. Live-read each step, so setting them
-		// after RegisterComponent is fine.
+		// Ship wreckage config: float on a flat water plane, persist 45 s with the
+		// shrink deferred to the last 20% of life, and sink every 4th chunk (indices
+		// 3 and 7 of an 8-chunk pool). Live-read each step, so setting them after
+		// RegisterComponent is fine.
 		const float WaterZ = 500.0f;
 		Pool->bFloatDebris = true;
 		Pool->FloatWaterZ = WaterZ;
+		Pool->LifeSeconds = 45.0f;       // fade starts at 0.8*45 = 36 s, long after this test
+		Pool->FadeStartFraction = 0.8f;
+		Pool->SinkEveryNth = 4;          // 2 of 8 chunks sink; 6 float
 
 		// Burst all chunks just above the water with NO inherited velocity, so they
 		// start essentially at rest and gravity + buoyancy do the rest.
@@ -204,17 +211,36 @@ bool FBox3DDebrisFloatsWhenEnabledTest::RunTest(const FString& Parameters)
 		const int32 Spawned = Pool->SpawnBurst(ImpactPoint, ImpactNormal, Inherited, PoolSize);
 		bOk &= TestEqual(TEXT("Burst activated the whole pool"), Spawned, PoolSize);
 
+		// Record a representative live chunk and its mesh scale, to prove the fade has
+		// NOT started at 5 s (late-fade: shrink only in the last 20% of a 45 s life).
+		ABox3DBodyActor* Sample = nullptr;
+		FVector SampleScaleAtStart = FVector::OneVector;
+		for (TActorIterator<ABox3DBodyActor> It(World); It; ++It)
+		{
+			if (It->GetActorLocation().Z > WaterZ - 50000.0) // a live (non-parked) chunk
+			{
+				Sample = *It;
+				if (UStaticMeshComponent* M = Sample->GetMeshComponent())
+				{
+					SampleScaleAtStart = M->GetRelativeScale3D();
+				}
+				break;
+			}
+		}
+		bOk &= TestNotNull(TEXT("Found a live sample chunk"), Sample);
+
 		// Step 5 sim seconds (300 fixed steps at 1/60). Buoyancy is applied post-step.
 		for (int32 Step = 0; Step < 300; ++Step)
 		{
 			Subsystem->Tick(1.0f / 60.0f);
 		}
 
-		// Every still-active chunk must have settled near the water, not free-fallen.
+		// Partition the live chunks: floaters settle near the water, sinkers descend
+		// well below it (no buoyant force). With SinkEveryNth=4 over 8 chunks, exactly
+		// 2 sink and 6 float — deterministic by index.
 		int32 Checked = 0;
 		int32 Floating = 0;
-		double MinZ = TNumericLimits<double>::Max();
-		double MaxZ = -TNumericLimits<double>::Max();
+		int32 Sinking = 0;
 		for (TActorIterator<ABox3DBodyActor> It(World); It; ++It)
 		{
 			const double Z = It->GetActorLocation().Z;
@@ -223,19 +249,32 @@ bool FBox3DDebrisFloatsWhenEnabledTest::RunTest(const FString& Parameters)
 				continue; // a parked chunk (Z = -1e5); not part of this burst's live set
 			}
 			++Checked;
-			MinZ = FMath::Min(MinZ, Z);
-			MaxZ = FMath::Max(MaxZ, Z);
-			// Floating window: clearly above a free-fall (which would be ~ -11750 here)
-			// and not launched skyward. A sinking chunk fails the lower bound.
 			if (Z > double(WaterZ) - 1000.0 && Z < double(WaterZ) + 300.0)
 			{
-				++Floating;
+				++Floating; // settled near the surface
+			}
+			else if (Z < double(WaterZ) - 2500.0)
+			{
+				++Sinking;   // free-fell far below (a sink index)
 			}
 		}
 
-		bOk &= TestEqual(TEXT("Every burst chunk is still active/live"), Checked, PoolSize);
-		bOk &= TestEqual(FString::Printf(TEXT("Every chunk floats near the water (min %.0f, max %.0f, water %.0f)"),
-			MinZ, MaxZ, WaterZ), Floating, PoolSize);
+		bOk &= TestEqual(TEXT("Every burst chunk is still active/live (45 s life)"), Checked, PoolSize);
+		bOk &= TestEqual(TEXT("Six chunks float near the water (float indices)"), Floating, 6);
+		bOk &= TestEqual(TEXT("Two chunks sink (SinkEveryNth=4 indices 3,7)"), Sinking, 2);
+
+		// Late fade: at 5 s (<< the 36 s fade start) the sample chunk has NOT shrunk.
+		if (Sample)
+		{
+			if (UStaticMeshComponent* M = Sample->GetMeshComponent())
+			{
+				const FVector ScaleNow = M->GetRelativeScale3D();
+				bOk &= TestTrue(
+					FString::Printf(TEXT("No shrink while bobbing (scale %s ~ %s)"),
+						*ScaleNow.ToString(), *SampleScaleAtStart.ToString()),
+					ScaleNow.Equals(SampleScaleAtStart, 0.01));
+			}
+		}
 	}
 	TearDownWorld(World);
 	return bOk;

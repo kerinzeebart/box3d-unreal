@@ -104,13 +104,31 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0", ClampMax = "1"))
 	float ChunkExtentJitter = 0.35f;
 
-	/** Seconds a chunk flies at full opacity before it begins to fade. */
+	/** Seconds a chunk flies at full opacity before it begins to fade. Ignored
+	 *  when LifeSeconds > 0 (which drives the whole lifetime via FadeStartFraction). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0"))
 	float ActiveSeconds = 6.0f;
 
-	/** Seconds a chunk spends fading before it is reparked. */
+	/** Seconds a chunk spends fading before it is reparked. Ignored when
+	 *  LifeSeconds > 0. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0"))
 	float FadeSeconds = 3.0f;
+
+	/** Total chunk lifetime on the sim clock, seconds. When > 0 this OVERRIDES the
+	 *  ActiveSeconds+FadeSeconds pair: a chunk lives LifeSeconds, and its visual
+	 *  shrink starts only at FadeStartFraction*LifeSeconds (the last slice of life),
+	 *  so persistent floating wreckage bobs at full size and only shrinks right
+	 *  before it is reclaimed. 0 (default) keeps the legacy ActiveSeconds/FadeSeconds
+	 *  behaviour byte-for-byte (fade over the last FadeSeconds). Ship wreckage pools
+	 *  set this to 45 s. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0"))
+	float LifeSeconds = 0.0f;
+
+	/** Fraction of LifeSeconds a chunk lives at full size before the shrink begins
+	 *  (only used when LifeSeconds > 0). 0.8 = shrink only in the last 20% of life,
+	 *  so a floating plank does not visibly shrink while it is still bobbing. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0", ClampMax = "1"))
+	float FadeStartFraction = 0.8f;
 
 	/** Fraction of the impactor's speed each chunk inherits (0.6-0.8 reads well). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris", meta = (ClampMin = "0", ClampMax = "1"))
@@ -150,6 +168,21 @@ public:
 	 *  chunks are undamped. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
 	float FloatDragPerKg = 0.8f;
+
+	/** Deterministic float/sink mix by chunk index. 0 (default) = every chunk floats.
+	 *  When >0, chunk indices where (i % SinkEveryNth == SinkEveryNth-1) get NO float
+	 *  force and sink instead (e.g. SinkEveryNth=4 sinks every 4th chunk: indices 3,
+	 *  7, 11, ...), so a ship's splinter field is a deterministic wood/iron mix with
+	 *  no RNG. Chunks that sink still fade/repark on the same lifetime. Only meaningful
+	 *  when bFloatDebris is true. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
+	int32 SinkEveryNth = 0;
+
+	/** True iff chunk index i is a deterministic sink index under SinkEveryNth. */
+	bool ChunkSinks(int32 ChunkIndex) const
+	{
+		return SinkEveryNth > 0 && (ChunkIndex % SinkEveryNth) == (SinkEveryNth - 1);
+	}
 
 	/**
 	 * Activate Count chunks (clamped to PoolSize) as a burst at ImpactPoint.
