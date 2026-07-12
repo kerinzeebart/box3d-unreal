@@ -21,6 +21,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
+#include "HAL/IConsoleManager.h"
 #include "UObject/ConstructorHelpers.h"
 
 #include "EnhancedInputComponent.h"
@@ -372,7 +373,14 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	// post-step (event dispatch), so this b3 call is outside a simulation step.
 	if (Body && HitImpulseScale > 1.0f)
 	{
-		const float ExtraImpulse = (HitImpulseScale - 1.0f) * MassProxyKg * ApproachSpeedCmS;
+		// Live combat knob (UBox3DCombatSettings / box3d.combat.ImpulseScale): a
+		// global multiplier on this extra impulse, read per hit. 1 = the pawn's own
+		// HitImpulseScale effect unchanged; 0 = juice off; the default 2.0 doubles
+		// the knock-back. ExtraImpulse = (HitImpulseScale-1) * mass * speed * ImpulseScale.
+		static IConsoleVariable* ImpulseScaleCVar =
+			IConsoleManager::Get().FindConsoleVariable(TEXT("box3d.combat.ImpulseScale"));
+		const float ImpulseScale = ImpulseScaleCVar ? ImpulseScaleCVar->GetFloat() : 1.0f;
+		const float ExtraImpulse = (HitImpulseScale - 1.0f) * MassProxyKg * ApproachSpeedCmS * ImpulseScale;
 		const FVector KnockDir = ImpactNormal.GetSafeNormal();
 		if (ExtraImpulse > 0.0f && !KnockDir.IsNearlyZero())
 		{

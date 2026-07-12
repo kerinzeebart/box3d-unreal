@@ -14,7 +14,10 @@ public class Box3DRuntime : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"RenderCore"
+			"RenderCore",
+			// UBox3DCombatSettings derives from UDeveloperSettingsBackedByCVars
+			// (public header), so this is a public dependency.
+			"DeveloperSettings"
 		});
 
 		// Exactly ONE copy of Box3D's global state (the world table) must exist,

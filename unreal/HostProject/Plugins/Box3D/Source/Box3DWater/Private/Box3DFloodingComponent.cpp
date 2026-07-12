@@ -8,10 +8,22 @@
 #include "Box3DWorldSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
 THIRD_PARTY_INCLUDES_END
+
+// Live-tunable combat knob (UBox3DCombatSettings / box3d.combat.FloodRateScale):
+// per-step multiplier on every breach's Torricelli inflow, read fresh each step
+// so a designer can retune the flood rate mid-Simulate. The IConsoleVariable* is
+// cached on first call; GetFloat() per step is cheap. Registered in Box3DRuntime
+// (a dependency of this module), so it exists before the first read.
+static float Box3DReadFloodRateScale()
+{
+	static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("box3d.combat.FloodRateScale"));
+	return CVar ? CVar->GetFloat() : 1.0f;
+}
 
 UBox3DFloodingComponent::UBox3DFloodingComponent()
 {
@@ -294,6 +306,9 @@ void UBox3DFloodingComponent::HandlePreStep(UBox3DWorldSubsystem& InSubsystem, i
 	const FTransform BodyXf = Box3DMath::ToUETransform(b3Body_GetTransform(BodyId));
 
 	// --- 1. Torricelli ingress through unplugged breaches ---
+	// Live combat knob: scale the per-step inflow (0 freezes the fill, >1 speeds
+	// it). Read once per step; pump/weight/free-surface paths are unaffected.
+	const double FloodRateScale = double(Box3DReadFloodRateScale());
 	for (const FBox3DHullBreach& B : Breaches)
 	{
 		if (B.bPlugged || !CompartmentFillCm3.IsValidIndex(B.Compartment))
@@ -311,7 +326,7 @@ void UBox3DFloodingComponent::HandlePreStep(UBox3DWorldSubsystem& InSubsystem, i
 		const double AreaM2 = double(B.HoleAreaCm2) * 1.0e-4; // cm^2 -> m^2
 		// Q = Cd * A * sqrt(2 g h)  [m^3/s]
 		const double QM3S = double(DischargeCoefficient) * AreaM2 * FMath::Sqrt(2.0 * GravityAccelMS2 * HeadM);
-		const double InflowCm3 = QM3S * Dt * 1.0e6; // m^3 -> cm^3
+		const double InflowCm3 = QM3S * Dt * 1.0e6 * FloodRateScale; // m^3 -> cm^3, scaled
 		CompartmentFillCm3[B.Compartment] += InflowCm3;
 	}
 

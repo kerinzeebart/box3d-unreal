@@ -378,4 +378,65 @@ bool FBox3DFloodDeterminismTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// Task 5.1: live-tunable combat CVar box3d.combat.FloodRateScale multiplies each
+// breach's Torricelli inflow PER STEP (read at the use site, not once at world
+// creation). With a kinematic hull frozen below a fixed surface the per-step
+// inflow is constant (head fixed, fill stays << capacity), so total fill after N
+// steps is linear in the scale: scale 0 -> fill frozen, scale 2 -> ~2x the
+// scale-1 baseline. Three fresh equal-length runs isolate the per-step rate. The
+// prior CVar value is restored at the end so other tests keep the default (1.0).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DCombatFloodRateTest, "Box3D.Combat.CVarScalesFloodRate", Box3DFloodTestFlags)
+bool FBox3DCombatFloodRateTest::RunTest(const FString& Parameters)
+{
+	using namespace Box3DFloodTestUtil;
+
+	IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("box3d.combat.FloodRateScale"));
+	if (!TestNotNull(TEXT("box3d.combat.FloodRateScale is registered"), CVar))
+	{
+		return false;
+	}
+	const float OldScale = CVar->GetFloat();
+
+	// Fresh world, N steps at a given FloodRateScale; returns total flooded liters.
+	auto RunFill = [this, CVar](const TCHAR* Name, float Scale, int32 Steps) -> double
+	{
+		CVar->Set(Scale);
+		UWorld* World = MakeWorld(Name);
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		UBox3DBodyComponent* Body = nullptr;
+		UBox3DBuoyancyComponent* Buoy = nullptr;
+		UBox3DFloodingComponent* Flood = SpawnFloodingShip(
+			World, FVector(200, 100, 60), /*Density*/ 500.0f, FVector(0, 0, 0),
+			EBox3DBodyType::Kinematic, Body, Buoy);
+		Buoy->WaterLevelZ = 100.0f; // 1 m head over the frozen hull
+		Flood->PumpRateLitersPerS = 0.0f;
+
+		Subsystem->Tick(1.0f / 60.0f); // arm before the breach maps to a compartment
+		Flood->AddBreach(FVector(0, 0, 0), /*HoleAreaCm2*/ 50.0f);
+		for (int32 i = 0; i < Steps; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+		const double L = Flood->GetTotalFloodedLiters();
+		DestroyWorld(World);
+		return L;
+	};
+
+	const int32 N = 120;
+	const double F1 = RunFill(TEXT("Box3DCombatFloodScale1"), 1.0f, N);
+	const double F0 = RunFill(TEXT("Box3DCombatFloodScale0"), 0.0f, N);
+	const double F2 = RunFill(TEXT("Box3DCombatFloodScale2"), 2.0f, N);
+
+	CVar->Set(OldScale); // restore: other tests depend on the default behaviour
+
+	bool bOk = true;
+	bOk &= TestTrue(FString::Printf(TEXT("baseline (scale 1) fills (%.3f L > 0)"), F1), F1 > 0.0);
+	bOk &= TestTrue(FString::Printf(TEXT("scale 0 freezes the fill (%.4f L ~ 0)"), F0),
+		F0 <= KINDA_SMALL_NUMBER);
+	bOk &= TestTrue(
+		FString::Printf(TEXT("scale 2 doubles the per-step rate (%.3f L ~ 2 * %.3f L)"), F2, F1),
+		F1 > 0.0 && FMath::Abs(F2 - 2.0 * F1) <= 0.02 * (2.0 * F1));
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

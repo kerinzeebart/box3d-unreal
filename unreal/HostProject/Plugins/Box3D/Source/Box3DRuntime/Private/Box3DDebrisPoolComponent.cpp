@@ -11,11 +11,27 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
 THIRD_PARTY_INCLUDES_END
+
+// Live-tunable combat knobs (UBox3DCombatSettings), consulted fresh on every
+// SpawnBurst so a designer can retune debris density mid-Simulate. The
+// IConsoleVariable*s are cached on first call; GetFloat/GetInt per call is cheap.
+static float Box3DReadDebrisBurstScale()
+{
+	static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("box3d.combat.DebrisBurstScale"));
+	return CVar ? CVar->GetFloat() : 1.0f;
+}
+
+static int32 Box3DReadDebrisMaxActive()
+{
+	static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("box3d.combat.DebrisMaxActive"));
+	return CVar ? CVar->GetInt() : MAX_int32;
+}
 
 UBox3DDebrisPoolComponent::UBox3DDebrisPoolComponent()
 {
@@ -215,17 +231,33 @@ int32 UBox3DDebrisPoolComponent::SpawnBurst(FVector ImpactPoint, FVector ImpactN
 	}
 	checkf(!Subsystem->IsStepping(), TEXT("SpawnBurst called during a Box3D simulation step"));
 
-	const int32 NumToSpawn = FMath::Min(Count, Chunks.Num());
+	// Live combat knobs (read fresh per burst): scale the requested count, and cap
+	// the number of CONCURRENTLY active chunks. EffectiveCount = floor(Count *
+	// DebrisBurstScale); Cap = min(pool size, DebrisMaxActive).
+	const float BurstScale = FMath::Max(0.0f, Box3DReadDebrisBurstScale());
+	const int32 EffectiveCount = FMath::FloorToInt(static_cast<float>(Count) * BurstScale);
+	const int32 MaxActive = FMath::Max(0, Box3DReadDebrisMaxActive());
+	const int32 Cap = FMath::Min(Chunks.Num(), MaxActive);
+	const int32 NumToSpawn = FMath::Min(EffectiveCount, Cap);
+	if (NumToSpawn <= 0)
+	{
+		return 0;
+	}
 
 	// Determinism: seed from the sim step index so a recorded run replays with
 	// an identical scatter pattern.
 	FRandomStream Stream(static_cast<int32>(Subsystem->GetStepCount()));
 
-	// Free chunks first; if short, recycle the oldest active chunks (smallest
-	// activation serial). Never allocates a new actor.
+	// Free chunks first, but no more than the headroom below the active cap
+	// (FreeQuota); the shortfall is met by recycling the oldest active chunks
+	// (which does not raise the active count), so GetActiveCount() <= Cap after the
+	// burst. Never allocates a new actor.
+	const int32 ActiveBefore = GetActiveCount();
+	const int32 FreeQuota = FMath::Max(0, Cap - ActiveBefore);
+	const int32 FreeToSelect = FMath::Min(NumToSpawn, FreeQuota);
 	TArray<int32> Selected;
 	Selected.Reserve(NumToSpawn);
-	for (int32 i = 0; i < Chunks.Num() && Selected.Num() < NumToSpawn; ++i)
+	for (int32 i = 0; i < Chunks.Num() && Selected.Num() < FreeToSelect; ++i)
 	{
 		if (!Chunks[i].bActive)
 		{
