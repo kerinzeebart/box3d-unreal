@@ -107,6 +107,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Flooding")
 	float GetTotalFloodedLiters() const;
 
+	// --- Editor visualization read access ------------------------------------
+	// Read-only const accessors consumed by the Box3DEditor component visualizer
+	// (FBox3DFloodingVisualizer) to draw compartments, breaches and the water
+	// line. Bounds are the zero vector until the component initialises on its
+	// first pre-step with a valid body; callers must treat a zero BoundsSizeCm
+	// as "not yet available" and draw nothing.
+
+	/** Authored breaches (body-local points, area, compartment, plugged state). */
+	const TArray<FBox3DHullBreach>& GetBreaches() const { return Breaches; }
+
+	/** Hull bounds lower corner in body-local space (cm). Zero until initialised. */
+	FVector GetBoundsMinCm() const { return BoundsMinCm; }
+
+	/** Hull bounds size in body-local space (cm). Zero until initialised. */
+	FVector GetBoundsSizeCm() const { return BoundsSizeCm; }
+
 	/** Fired when a compartment's fill fraction changes appreciably. */
 	UPROPERTY(BlueprintAssignable, Category = "Box3D|Flooding")
 	FBox3DFloodSignature OnCompartmentFloodingChanged;

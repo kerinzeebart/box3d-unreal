@@ -24,6 +24,10 @@ public class Box3DEditor : ModuleRules
 		{
 			"UnrealEd",
 			"Box3DDemos",
+			// Component visualizer (FBox3DFloodingVisualizer) needs the flooding /
+			// buoyancy component types. Box3DWater is a runtime module that does NOT
+			// link Box3DLibrary, so this does not violate the single-static-lib rule.
+			"Box3DWater",
 			"LevelSequence",
 			"TakesCore",
 			"TakeRecorder",

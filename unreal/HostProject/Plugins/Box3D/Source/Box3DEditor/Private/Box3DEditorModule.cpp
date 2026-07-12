@@ -14,15 +14,19 @@
 // Ctrl+LMB grabs and drags a Box3D body (Box3D samples parity).
 
 #include "Box3DBodyActor.h"
+#include "Box3DFloodingComponent.h"
+#include "Box3DFloodingVisualizer.h"
 #include "Box3DRuntimeLog.h"
 #include "Box3DSampleActor.h"
 #include "Box3DSimInputProcessor.h"
 #include "Editor.h"
 #include "EngineUtils.h"
+#include "Editor/UnrealEdEngine.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/FrameRate.h"
 #include "Modules/ModuleManager.h"
 #include "Recorder/TakeRecorderSubsystem.h"
+#include "UnrealEdGlobals.h"
 
 class FBox3DEditorModule : public IModuleInterface
 {
@@ -31,6 +35,7 @@ public:
 	{
 		PostPIEHandle = FEditorDelegates::PostPIEStarted.AddRaw(this, &FBox3DEditorModule::OnPostPIEStarted);
 		EndPIEHandle = FEditorDelegates::EndPIE.AddRaw(this, &FBox3DEditorModule::OnEndPIE);
+		RegisterComponentVisualizers();
 	}
 
 	virtual void ShutdownModule() override
@@ -38,9 +43,35 @@ public:
 		FEditorDelegates::PostPIEStarted.Remove(PostPIEHandle);
 		FEditorDelegates::EndPIE.Remove(EndPIEHandle);
 		UnregisterSimInputProcessor();
+		UnregisterComponentVisualizers();
 	}
 
 private:
+	void RegisterComponentVisualizers()
+	{
+		if (!GUnrealEd)
+		{
+			return; // -game / commandlet: no editor engine, nothing to visualize.
+		}
+		const FName FloodingName = UBox3DFloodingComponent::StaticClass()->GetFName();
+		TSharedPtr<FComponentVisualizer> FloodingVis = MakeShareable(new FBox3DFloodingVisualizer);
+		GUnrealEd->RegisterComponentVisualizer(FloodingName, FloodingVis);
+		FloodingVis->OnRegister();
+		RegisteredVisualizerClassNames.Add(FloodingName);
+	}
+
+	void UnregisterComponentVisualizers()
+	{
+		if (GUnrealEd)
+		{
+			for (const FName& ClassName : RegisteredVisualizerClassNames)
+			{
+				GUnrealEd->UnregisterComponentVisualizer(ClassName);
+			}
+		}
+		RegisteredVisualizerClassNames.Reset();
+	}
+
 	void RegisterSimInputProcessor()
 	{
 		if (!SimInputProcessor.IsValid() && FSlateApplication::IsInitialized())
@@ -137,6 +168,7 @@ private:
 	FDelegateHandle PostPIEHandle;
 	FDelegateHandle EndPIEHandle;
 	TSharedPtr<FBox3DSimInputProcessor> SimInputProcessor;
+	TArray<FName> RegisteredVisualizerClassNames;
 	bool bStartedRecording = false;
 };
 
