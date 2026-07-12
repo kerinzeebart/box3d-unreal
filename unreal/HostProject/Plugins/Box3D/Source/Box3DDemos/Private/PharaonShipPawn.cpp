@@ -1294,16 +1294,37 @@ void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseD
 	Part->FinishSpawning(PartXf);
 
 	// Hide the cosmetic component(s): the live body has taken their place.
+	// bPropagateToChildren=true — a mast carries its sail mesh as an attached
+	// child; without propagation a fractured mast leaves its sail floating in
+	// place with no mast under it (review finding on b35ced2).
 	for (UStaticMeshComponent* M : Comps)
 	{
 		if (M)
 		{
-			M->SetVisibility(false);
+			M->SetVisibility(false, /*bPropagateToChildren*/ true);
 		}
 	}
 
 	PartFractured[PartIndex] = true;
 	FracturedPartActors[PartIndex] = Part;
+
+	// A fractured mast takes its sail with it (hidden above via child propagation):
+	// mark that sail detached so its thin hit proxy stops intercepting hull hits —
+	// otherwise an invisible sail could later "detach" out of thin air. NOTE the
+	// two orderings differ by design history: part table 0=fore/1=MIZZEN/2=MAIN,
+	// sail indices 0=fore/1=MAIN/2=MIZZEN (mast-mesh order).
+	if (PartIndex >= 0 && PartIndex <= 2)
+	{
+		const int32 SailIndex = (PartIndex == 0) ? 0 : (PartIndex == 1 ? 2 : 1);
+		if (SailDetached.Num() < NumSails)
+		{
+			SailDetached.Init(false, NumSails);
+		}
+		if (SailDetached.IsValidIndex(SailIndex))
+		{
+			SailDetached[SailIndex] = true;
+		}
+	}
 
 	// Cosmetic hook: tell listeners (HUD event feed) which part just went.
 	OnPartFractured.Broadcast(GetPartDisplayName(PartIndex));

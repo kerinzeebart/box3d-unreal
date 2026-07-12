@@ -406,12 +406,24 @@ bool FPharaonSailDirectHitTest::RunTest(const FString& Parameters)
 			bOk &= TestTrue(TEXT("Sail joint is live"), Joint->HasValidJoint());
 		}
 
-		// (b) A hit on the KEEL (well below deck) drives the HULL path; sails stay bent on.
+		// (b) A hit on the KEEL (well below deck) drives the HULL path; sails stay
+		// bent on. Use a TIER-2 speed: a tier-3 keel hit deliberately snaps the
+		// next mast (brief GCFRACTURE), and a snapped mast now takes its own sail
+		// with it (review fix on b35ced2) — that mast-carried removal is correct
+		// and NOT the direct-hit detach this test isolates.
 		const FVector KeelWorld = Ship->GetActorTransform().TransformPosition(FVector(0.0, 400.0, -200.0));
-		Ship->HandleHullHit(nullptr, KeelWorld, Normal, FastSpeed);
+		const float MediumSpeed = Ship->BreachSpeedMedium + 200.0f; // tier 2: breaches, no mast snap
+		Ship->HandleHullHit(nullptr, KeelWorld, Normal, MediumSpeed);
 		bOk &= TestTrue(TEXT("Keel hit punches a hull breach"), Ship->GetHullBreachCount() > BreachesBefore);
 		bOk &= TestFalse(TEXT("Foresail still bent on after a hull hit"), Ship->IsSailDetached(0));
 		bOk &= TestFalse(TEXT("Mizzensail still bent on after a hull hit"), Ship->IsSailDetached(2));
+
+		// (c) A TIER-3 keel hit snaps the next intact mast — and the mast takes its
+		// sail with it (the sail is hidden with the mast and marked detached so its
+		// invisible hit proxy cannot "detach" later out of thin air).
+		Ship->HandleHullHit(nullptr, KeelWorld, Normal, FastSpeed);
+		bOk &= TestTrue(TEXT("Tier-3 keel hit snapped the fore mast"), Ship->IsPartFractured(0));
+		bOk &= TestTrue(TEXT("Snapped fore mast took its foresail with it"), Ship->IsSailDetached(0));
 	}
 	TearDownEnemyWorld(World);
 	return bOk;
