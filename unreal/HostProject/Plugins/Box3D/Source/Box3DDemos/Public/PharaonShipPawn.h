@@ -455,6 +455,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
 	TObjectPtr<UInputAction> FireStarboardAction;
 
+	/** LMB: fire the mouse-aim battery at the cursor (Cannon-Fodder). The cursor
+	 *  is deprojected onto the water plane and handed to FireAtWorldLocation,
+	 *  which picks the battery by bearing and solves each gun's elevation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
+	TObjectPtr<UInputAction> FireAtCursorAction;
+
+	/** Show the mouse cursor and enable LMB fire-at-cursor when possessed by a
+	 *  player (the Cannon-Fodder control scheme: mouse aims, WASD sails). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Input")
+	bool bMouseAimFire = true;
+
 	// --- Sailing API (also the automation entry points) ----------------------
 
 	/** Set the raw sheet axis, [-1,1]: +1 trims sail IN, -1 eases OUT. Integrated
@@ -693,6 +704,7 @@ private:
 	void OnRudder(const FInputActionValue& Value);
 	void OnFirePort(const FInputActionValue& Value);
 	void OnFireStarboard(const FInputActionValue& Value);
+	void OnFireAtCursor(const FInputActionValue& Value);
 
 	// Desired-input state.
 	float SheetInput = 0.0f;   // raw W/S axis

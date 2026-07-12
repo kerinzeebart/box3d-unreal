@@ -116,6 +116,9 @@ APharaonShipPawn::APharaonShipPawn()
 	// every breach. Both are plain actor components (no scene attachment).
 	Flooding = CreateDefaultSubobject<UBox3DFloodingComponent>(TEXT("Flooding"));
 	Debris = CreateDefaultSubobject<UBox3DDebrisPoolComponent>(TEXT("Debris"));
+	// Long splinter planks (vs the pool's 30 cm default): hull hits need to READ
+	// at ship-combat camera distances or the whole breach pipeline looks inert.
+	Debris->ChunkHalfExtentCm = FVector(60.0, 14.0, 9.0);
 
 	// Showcase art pack defaults (loaded only where the pack exists — see
 	// PharaonMeshFit; CI worlds keep the placeholder cubes).
@@ -913,6 +916,11 @@ void APharaonShipPawn::BuildDefaultInput()
 		FireStarboardAction = NewObject<UInputAction>(this, TEXT("IA_ShipFireStarboard"));
 		FireStarboardAction->ValueType = EInputActionValueType::Boolean;
 	}
+	if (!FireAtCursorAction)
+	{
+		FireAtCursorAction = NewObject<UInputAction>(this, TEXT("IA_ShipFireAtCursor"));
+		FireAtCursorAction->ValueType = EInputActionValueType::Boolean;
+	}
 
 	if (MappingContext)
 	{
@@ -938,6 +946,9 @@ void APharaonShipPawn::BuildDefaultInput()
 	// Broadsides: Q fires the port battery, E the starboard.
 	MappingContext->MapKey(FirePortAction, EKeys::Q);
 	MappingContext->MapKey(FireStarboardAction, EKeys::E);
+
+	// Cannon-Fodder aim: LMB fires the bearing-selected battery at the cursor.
+	MappingContext->MapKey(FireAtCursorAction, EKeys::LeftMouseButton);
 }
 
 void APharaonShipPawn::PawnClientRestart()
@@ -954,6 +965,19 @@ void APharaonShipPawn::PawnClientRestart()
 				InputSub->ClearAllMappings();
 				InputSub->AddMappingContext(MappingContext, 0);
 			}
+		}
+
+		// Cannon-Fodder scheme: the cursor is the gunsight. GameAndUI with
+		// hide-during-capture off keeps the crosshair visible while clicking;
+		// with no focused widget every click still reaches the input actions.
+		if (bMouseAimFire)
+		{
+			PC->SetShowMouseCursor(true);
+			PC->DefaultMouseCursor = EMouseCursor::Crosshairs;
+			FInputModeGameAndUI Mode;
+			Mode.SetHideCursorDuringCapture(false);
+			Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+			PC->SetInputMode(Mode);
 		}
 	}
 }
@@ -973,6 +997,7 @@ void APharaonShipPawn::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 		// machine-gun the battery — the reload timers gate the cadence anyway.
 		EIC->BindAction(FirePortAction, ETriggerEvent::Started, this, &APharaonShipPawn::OnFirePort);
 		EIC->BindAction(FireStarboardAction, ETriggerEvent::Started, this, &APharaonShipPawn::OnFireStarboard);
+		EIC->BindAction(FireAtCursorAction, ETriggerEvent::Started, this, &APharaonShipPawn::OnFireAtCursor);
 	}
 }
 
@@ -994,4 +1019,42 @@ void APharaonShipPawn::OnFirePort(const FInputActionValue& /*Value*/)
 void APharaonShipPawn::OnFireStarboard(const FInputActionValue& /*Value*/)
 {
 	FireBroadside(+1);
+}
+
+void APharaonShipPawn::OnFireAtCursor(const FInputActionValue& /*Value*/)
+{
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC || !bMouseAimFire)
+	{
+		return;
+	}
+
+	FVector Origin, Dir;
+	if (!PC->DeprojectMousePositionToWorld(Origin, Dir) || Dir.Z >= -KINDA_SMALL_NUMBER)
+	{
+		return; // cursor above the horizon: no water intersection to aim at
+	}
+
+	// Intersect the view ray with the water plane at the ship's own waterline —
+	// the shared surface both buoyancy and flooding read.
+	double PlaneZ = double(WaterLevelZ);
+	if (Buoyancy)
+	{
+		float SimTime = 0.0f;
+		if (const UWorld* World = GetWorld())
+		{
+			if (const UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>())
+			{
+				SimTime = float(Sub->GetSimTimeSeconds());
+			}
+		}
+		PlaneZ = Buoyancy->GetWaterSurfaceZ(GetActorLocation(), SimTime);
+	}
+
+	const double T = (PlaneZ - Origin.Z) / Dir.Z;
+	if (T <= 0.0)
+	{
+		return;
+	}
+	FireAtWorldLocation(Origin + Dir * T);
 }

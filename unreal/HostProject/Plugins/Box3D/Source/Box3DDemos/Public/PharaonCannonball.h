@@ -69,6 +69,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot")
 	TSoftObjectPtr<UStaticMesh> ShotMeshOverride;
 
+	/** Rendered-size multiplier on the shot mesh ONLY (physics radius is always
+	 *  exact). A true-scale 15 cm ball is invisible at combat ranges, which plays
+	 *  as "the cannons never fired"; 1.75x keeps the shot readable in flight. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot", meta = (ClampMin = "1"))
+	float VisualScale = 1.75f;
+
 	/** Waterline for the sink-despawn check, world Z (cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot")
 	float WaterLevelZ = 0.0f;

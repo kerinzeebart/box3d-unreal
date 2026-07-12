@@ -55,7 +55,10 @@ void APharaonCannonball::OnConstruction(const FTransform& Transform)
 
 	// Swap in the art-pack round if it exists here (never during construction of
 	// the CDO — PharaonMeshFit refuses loads inside constructors).
-	PharaonMeshFit::ApplyFitted(ShotMesh, ShotMeshOverride, FVector(Radius), FVector::ZeroVector);
+	// VisualScale oversizes the RENDERED ball only (physics radius untouched):
+	// a true-scale round shot is invisible at 60 m, which plays as "the cannons
+	// never fired".
+	PharaonMeshFit::ApplyFitted(ShotMesh, ShotMeshOverride, FVector(Radius * VisualScale), FVector::ZeroVector);
 }
 
 void APharaonCannonball::ApplyShotSetup()
@@ -68,8 +71,9 @@ void APharaonCannonball::ApplyShotSetup()
 	}
 	if (ShotMesh && ShotMesh->GetStaticMesh() != nullptr)
 	{
-		// Engine sphere is 100 cm across at scale 1.
-		ShotMesh->SetRelativeScale3D(FVector(2.0f * Radius / 100.0f));
+		// Engine sphere is 100 cm across at scale 1. VisualScale oversizes the
+		// RENDERED ball only (physics radius untouched) for readability at range.
+		ShotMesh->SetRelativeScale3D(FVector(2.0f * Radius * VisualScale / 100.0f));
 	}
 }
 

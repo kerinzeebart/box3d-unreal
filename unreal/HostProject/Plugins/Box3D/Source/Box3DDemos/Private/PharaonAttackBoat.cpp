@@ -12,6 +12,7 @@
 #include "Box3DBodyTypes.h"
 #include "Box3DBoxShapeComponent.h"
 #include "Box3DBuoyancyComponent.h"
+#include "Box3DDebrisPoolComponent.h"
 #include "Box3DFloodingComponent.h"
 #include "Box3DWorldSubsystem.h"
 
@@ -302,6 +303,15 @@ void APharaonAttackBoat::Detonate()
 			{
 				const FVector LocalPoint = Target->GetActorTransform().InverseTransformPosition(Center);
 				ShipFlooding->AddBreach(LocalPoint, BlastBreachAreaCm2);
+			}
+
+			// Visible damage: the ram tears splinters off the hull at the impact
+			// point (outward = -Dir, back toward the skiff). Without this the
+			// breach + hull damage are silent and the ship later "sinks with no
+			// visible cause".
+			if (UBox3DDebrisPoolComponent* ShipDebris = Target->FindComponentByClass<UBox3DDebrisPoolComponent>())
+			{
+				ShipDebris->SpawnBurst(Center, -Dir, FVector(0.0, 0.0, 250.0), 12);
 			}
 		}
 	}
