@@ -29,7 +29,14 @@ public class Box3DDemos : ModuleRules
 			"Box3DRuntime",
 			"Box3DWater",
 			"EnhancedInput",
-			"InputCore"
+			"InputCore",
+			// The hostile man-o'-war's hull is a fractured Geometry Collection
+			// (APharaonEnemyShip), mounted render-only on its Box3D body and
+			// blown apart chunk-by-chunk. UGeometryCollectionComponent lives in
+			// GeometryCollectionEngine (verified: UE 5.8 module .Build.cs); it
+			// transitively brings Chaos + FieldSystemEngine. Soft + pack-gated,
+			// so CI/HostProject never loads a GC.
+			"GeometryCollectionEngine"
 		});
 	}
 }

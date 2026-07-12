@@ -14,6 +14,7 @@
 #include "Box3DBuoyancyComponent.h"
 #include "Box3DDebrisPoolComponent.h"
 #include "Box3DFloodingComponent.h"
+#include "Box3DRevoluteJointComponent.h"
 #include "Box3DWorldSubsystem.h"
 
 #include "Camera/CameraComponent.h"
@@ -74,6 +75,15 @@ APharaonShipPawn::APharaonShipPawn()
 
 	Helipad = CreateDefaultSubobject<UBox3DBoxShapeComponent>(TEXT("Helipad"));
 	Helipad->SetupAttachment(Body);
+
+	// Thin, near-massless sail collision proxies (sized/placed in ApplyHullDimensions).
+	// A cannonball crossing a sail raises a hit inside its bounds => a DIRECT sail hit.
+	ForeSailShape = CreateDefaultSubobject<UBox3DBoxShapeComponent>(TEXT("ForeSailShape"));
+	ForeSailShape->SetupAttachment(Body);
+	MainSailShape = CreateDefaultSubobject<UBox3DBoxShapeComponent>(TEXT("MainSailShape"));
+	MainSailShape->SetupAttachment(Body);
+	MizzenSailShape = CreateDefaultSubobject<UBox3DBoxShapeComponent>(TEXT("MizzenSailShape"));
+	MizzenSailShape->SetupAttachment(Body);
 
 	// --- Placeholder visuals (engine cubes). Swap in galleon art later. ---
 	auto MakeVisual = [this, Cube](const TCHAR* Name) -> UStaticMeshComponent*
@@ -281,6 +291,22 @@ void APharaonShipPawn::ApplyHullDimensions()
 		Helipad->SetRelativeLocation(HelipadCenter);
 	}
 
+	// Sail proxies: thin near-massless boxes at each sail's cloth, opted into hit +
+	// contact events so a ball crossing the canvas raises a hit the handler reads as
+	// a direct SAIL strike. Tiny density keeps hull mass/draft unchanged.
+	for (int32 s = 0; s < NumSails; ++s)
+	{
+		if (UBox3DBoxShapeComponent* Sail = GetSailShapeComponent(s))
+		{
+			Sail->HalfExtent = SailShapeHalfExtent;
+			Sail->Density = SailShapeDensity;
+			Sail->Friction = HullFriction;
+			Sail->bContactEvents = true;
+			Sail->bEnableHitEvents = true;
+			Sail->SetRelativeLocation(GetSailShapeCenterLocal(s));
+		}
+	}
+
 	// Visuals track their shapes (relative scale is full extent / 100 for the
 	// 1 m engine cube).
 	auto SizeVisual = [](UStaticMeshComponent* M, const FVector& HalfExtent, const FVector& Center)
@@ -410,10 +436,28 @@ void APharaonShipPawn::BeginPlay()
 	ApplyShipParts();
 	ConfigureBuoyancy();
 
+	// Pin flooding to the ACTUAL hull (keel + castles + helipad) so the new above-deck
+	// sail collision proxies don't inflate the flooded volume/capacity — the flood
+	// model must see the same hull it did before sails were added.
+	if (Flooding)
+	{
+		FBox Hull(ForceInit);
+		Hull += FBox(-KeelHalfExtent, KeelHalfExtent);
+		Hull += FBox(SterncastleCenter - SterncastleHalfExtent, SterncastleCenter + SterncastleHalfExtent);
+		Hull += FBox(ForecastleCenter - ForecastleHalfExtent, ForecastleCenter + ForecastleHalfExtent);
+		Hull += FBox(HelipadCenter - HelipadHalfExtent, HelipadCenter + HelipadHalfExtent);
+		Flooding->SetHullBoundsOverride(Hull.GetCenter(), Hull.GetExtent());
+	}
+
 	// Fracture bookkeeping: one slot per fracturable part.
 	PartFractured.Init(false, NumShipParts);
 	FracturedPartActors.Init(nullptr, NumShipParts);
 	DamageFracturesTriggered = 0;
+
+	// Sail detach bookkeeping: one slot per sail.
+	SailDetached.Init(false, NumSails);
+	DetachedSailActors.Init(nullptr, NumSails);
+	SailHinges.Reset();
 	SpringArm->TargetArmLength = CameraDistance;
 	SpringArm->CameraLagSpeed = CameraLagSpeed;
 
@@ -447,6 +491,20 @@ void APharaonShipPawn::BeginPlay()
 
 void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS)
 {
+	// The impact in pure UE body-local space (no Box3D conversion crosses here —
+	// see the iron rules). Used for the sail test and the flooding hole.
+	const FVector LocalPoint = GetActorTransform().InverseTransformPosition(ImpactPoint);
+
+	// Direct SAIL hit first: a ball crossing a sail's thin proxy lands inside its
+	// bounds. Canvas doesn't hole the hull — detach that sail onto its pivot and
+	// book NOTHING on the hull (no breach, no flood, no damage), then bail.
+	const int32 SailHit = SailIndexAtLocalPoint(LocalPoint);
+	if (SailHit != INDEX_NONE)
+	{
+		DetachSail(SailHit, ImpactNormal);
+		return;
+	}
+
 	// Impact energy proxy: the closing speed. Map it to a breach tier; a hit
 	// slower than the small threshold is a harmless bump and books nothing.
 	int32 Tier;
@@ -469,10 +527,6 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	{
 		return; // below the breach floor: no structural damage
 	}
-
-	// The breach point in pure UE body-local space (the flooding model wants a
-	// body-local hole; no Box3D conversion crosses here — see the iron rules).
-	const FVector LocalPoint = GetActorTransform().InverseTransformPosition(ImpactPoint);
 
 	// Below the waterline? Read the SAME surface the buoyancy/flooding use, on the
 	// deterministic sim clock, so "takes on water" agrees with the flood model.
@@ -567,6 +621,12 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 		TEXT("MONTE CRISTO HOLED - TIER %d BREACH (%.0f cm2) AT %s, CLOSING %.0f cm/s, %s WATERLINE"),
 		Tier, HoleAreaCm2, *ImpactPoint.ToCompactString(), ApproachSpeedCmS,
 		bBelowWaterline ? TEXT("BELOW") : TEXT("ABOVE"));
+
+	// Subclass hook (base no-op): the enemy man-o'-war accumulates hits per flooding
+	// compartment here and blows fractured hull chunks off on the 2nd hit in a
+	// compartment (or immediately on a tier-3). The breach/flood/damage above is the
+	// single "affecting the ship" booking — the hook must NOT re-book any of it.
+	OnHullHitProcessed(ImpactPoint, LocalPoint, ImpactNormal, Tier, ImpactorVelCmS);
 }
 
 UBox3DWorldSubsystem* APharaonShipPawn::GetSubsystem() const
@@ -1043,11 +1103,15 @@ int32 APharaonShipPawn::GetFracturedPartCount() const
 void APharaonShipPawn::GetPartComponents(int32 PartIndex, TArray<UStaticMeshComponent*>& OutComps) const
 {
 	OutComps.Reset();
+	// Sails are NO LONGER bundled with their mast: a sail leaves ONLY via a direct
+	// hit (DetachSail, onto a pivot), so the damage-ladder fracture of a mast must
+	// not take its sail with it. Table order is unchanged (0 fore, 1 mizzen, 2 main,
+	// 3 wheel, 4 anchor) so the deterministic ladder still maps as before.
 	switch (PartIndex)
 	{
-	case 0: OutComps = { ForeMastMesh, ForeSailMesh }; break;
-	case 1: OutComps = { MizzenMastMesh, MizzenSailMesh }; break;
-	case 2: OutComps = { MainMastMesh, MainSailMesh }; break;
+	case 0: OutComps = { ForeMastMesh }; break;
+	case 1: OutComps = { MizzenMastMesh }; break;
+	case 2: OutComps = { MainMastMesh }; break;
 	case 3: OutComps = { WheelMesh }; break;
 	case 4: OutComps = { AnchorMesh, AnchorHolderMesh }; break;
 	default: break;
@@ -1261,6 +1325,212 @@ FName APharaonShipPawn::GetPartDisplayName(int32 PartIndex)
 	case 3: return FName(TEXT("Wheel"));
 	case 4: return FName(TEXT("Anchor"));
 	default: return FName(*FString::Printf(TEXT("Part %d"), PartIndex));
+	}
+}
+
+// --- Sails: direct-hit-only detach onto a revolute pivot ---------------------
+
+FVector APharaonShipPawn::GetSailShapeCenterLocal(int32 SailIndex) const
+{
+	// Mast base offset + the sail's ride-height offset (both body-space cm). The
+	// cosmetic sail sits on its mast at SailRelativeOffset, so the proxy centres on
+	// the cloth. Order: 0 fore, 1 main, 2 mizzen (mast-mesh order).
+	switch (SailIndex)
+	{
+	case 0: return ForeMastOffset + SailRelativeOffset;
+	case 1: return MainMastOffset + SailRelativeOffset;
+	case 2: return MizzenMastOffset + SailRelativeOffset;
+	default: return FVector::ZeroVector;
+	}
+}
+
+UStaticMeshComponent* APharaonShipPawn::GetSailMeshComponent(int32 SailIndex) const
+{
+	switch (SailIndex)
+	{
+	case 0: return ForeSailMesh;
+	case 1: return MainSailMesh;
+	case 2: return MizzenSailMesh;
+	default: return nullptr;
+	}
+}
+
+UBox3DBoxShapeComponent* APharaonShipPawn::GetSailShapeComponent(int32 SailIndex) const
+{
+	switch (SailIndex)
+	{
+	case 0: return ForeSailShape;
+	case 1: return MainSailShape;
+	case 2: return MizzenSailShape;
+	default: return nullptr;
+	}
+}
+
+TSoftObjectPtr<UStaticMesh> APharaonShipPawn::GetSailMeshOverride(int32 SailIndex) const
+{
+	switch (SailIndex)
+	{
+	case 0: return ForeSailMeshOverride;
+	case 1: return MainSailMeshOverride;
+	case 2: return MizzenSailMeshOverride;
+	default: return TSoftObjectPtr<UStaticMesh>();
+	}
+}
+
+int32 APharaonShipPawn::SailIndexAtLocalPoint(const FVector& BodyLocalPointCm) const
+{
+	// Deterministic point-in-box against each intact sail proxy (body-local, cm).
+	for (int32 s = 0; s < NumSails; ++s)
+	{
+		if (SailDetached.IsValidIndex(s) && SailDetached[s])
+		{
+			continue; // already struck off — a hit here is on the dangling body, not this
+		}
+		const FVector Rel = BodyLocalPointCm - GetSailShapeCenterLocal(s);
+		if (FMath::Abs(Rel.X) <= SailShapeHalfExtent.X &&
+			FMath::Abs(Rel.Y) <= SailShapeHalfExtent.Y &&
+			FMath::Abs(Rel.Z) <= SailShapeHalfExtent.Z)
+		{
+			return s;
+		}
+	}
+	return INDEX_NONE;
+}
+
+void APharaonShipPawn::DetachSail(int32 SailIndex, const FVector& ImpactNormal)
+{
+	if (SailIndex < 0 || SailIndex >= NumSails)
+	{
+		return;
+	}
+	// Lazy-size (a test may drive DetachSail before BeginPlay's init runs).
+	if (SailDetached.Num() < NumSails)
+	{
+		SailDetached.Init(false, NumSails);
+	}
+	if (DetachedSailActors.Num() < NumSails)
+	{
+		DetachedSailActors.Init(nullptr, NumSails);
+	}
+	if (SailDetached[SailIndex])
+	{
+		return; // already struck off
+	}
+
+	UWorld* World = GetWorld();
+	UStaticMeshComponent* SailMesh = GetSailMeshComponent(SailIndex);
+	if (!World || !SailMesh)
+	{
+		return;
+	}
+
+	// Spawn the sail as a live body at the cloth's current world transform.
+	const FTransform SailXf = SailMesh->GetComponentTransform();
+	const FVector ShipVel = (Body && Body->HasValidBody()) ? Body->GetLinearVelocity() : FVector::ZeroVector;
+
+	// Small outward+up kick biased along the (horizontal) impact normal so it starts
+	// to swing; the pivot keeps it bent on until a second direct hit cuts the joint.
+	FVector Kick = ImpactNormal;
+	Kick.Z = 0.0;
+	Kick = Kick.GetSafeNormal();
+	const FVector KickVel = Kick * SailDetachKickCmS + FVector(0.0, 0.0, SailDetachKickCmS);
+
+	ABox3DBodyActor* Sail = World->SpawnActorDeferred<ABox3DBodyActor>(ABox3DBodyActor::StaticClass(), SailXf);
+	if (!Sail)
+	{
+		return;
+	}
+	Sail->GetBodyComponent()->BodyType = EBox3DBodyType::Dynamic;
+	Sail->GetBodyComponent()->bEnableSleep = true;
+	Sail->GetBodyComponent()->InitialLinearVelocity = ShipVel + KickVel;
+
+	// Visual: the sail art fitted to the proxy box, else an engine cube (CI fallback).
+	if (UStaticMeshComponent* Mesh = Sail->GetMeshComponent())
+	{
+		if (!PharaonMeshFit::ApplyFitted(Mesh, GetSailMeshOverride(SailIndex), SailShapeHalfExtent, FVector::ZeroVector))
+		{
+			if (UStaticMesh* Cube = FindCube())
+			{
+				Mesh->SetStaticMesh(Cube);
+				Mesh->SetRelativeScale3D(SailShapeHalfExtent * 2.0 / 100.0);
+			}
+		}
+	}
+
+	// Thin wood/canvas box; wood density floats. Hit + contact events ON so a SECOND
+	// direct strike to the dangling sail fires OnBox3DHit (cuts the halyard).
+	UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Sail);
+	Shape->HalfExtent = SailShapeHalfExtent;
+	Shape->Density = FractureWoodDensity;
+	Shape->Friction = HullFriction;
+	Shape->bContactEvents = true;
+	Shape->bEnableHitEvents = true;
+	Shape->AttachToComponent(Sail->GetBodyComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+	Shape->RegisterComponent();
+
+	// Buoyancy so the freed canvas/wood floats (same water binding as the hull).
+	UBox3DBuoyancyComponent* SailBuoyancy = NewObject<UBox3DBuoyancyComponent>(Sail);
+	SailBuoyancy->SurfaceMode = WaterSurfaceMode;
+	SailBuoyancy->WaterLevelZ = WaterLevelZ;
+	SailBuoyancy->FluidDensity = FluidDensity;
+	SailBuoyancy->AutoSampleGrid = FIntPoint(2, 2);
+	SailBuoyancy->LinearDragCoefficient = 4000.0f;
+	SailBuoyancy->AngularDragCoefficient = 2000.0f;
+	SailBuoyancy->RegisterComponent();
+
+	Sail->FinishSpawning(SailXf);
+
+	// Hide the cosmetic sail on the ship: the live body has taken its place.
+	SailMesh->SetVisibility(false);
+
+	// Pin the sail to the ship with a revolute joint at its yard (top-centre of the
+	// proxy), hinge axis athwartships (ship right vector) so it swings fore-aft. The
+	// joint component's world transform IS the joint frame: origin = pivot, local Z =
+	// hinge axis (see UBox3DJointComponent). Set the relative pose BEFORE registering
+	// so the lazy joint forms with the correct frame on its first attempt.
+	const FVector PivotLocal = GetSailShapeCenterLocal(SailIndex) + FVector(0.0, 0.0, SailShapeHalfExtent.Z);
+	const FVector PivotWorld = GetActorTransform().TransformPosition(PivotLocal);
+	FVector Athwart = GetActorRightVector();
+	Athwart.Z = 0.0;
+	Athwart = Athwart.GetSafeNormal();
+	if (Athwart.IsNearlyZero())
+	{
+		Athwart = FVector(0.0, 1.0, 0.0);
+	}
+	const FTransform JointWorld(FRotationMatrix::MakeFromZ(Athwart).Rotator(), PivotWorld);
+	const FTransform JointRel = JointWorld.GetRelativeTransform(Sail->GetActorTransform());
+
+	UBox3DRevoluteJointComponent* Joint = NewObject<UBox3DRevoluteJointComponent>(Sail);
+	Joint->ConnectedActor = this;     // body B = the ship (body A = this sail, the owner)
+	Joint->bCollideConnected = false; // a dangling sail need not collide the hull
+	Joint->AttachToComponent(Sail->GetBodyComponent(), FAttachmentTransformRules::KeepRelativeTransform);
+	Joint->SetRelativeLocationAndRotation(JointRel.GetLocation(), JointRel.GetRotation());
+	Joint->RegisterComponent(); // lazy-creates the joint (retries post-step until both bodies valid)
+
+	// "Second hit frees it": a per-sail listener on the dangling sail body's
+	// OnBox3DHit destroys this joint on the next direct strike (see UPharaonSailHinge).
+	UPharaonSailHinge* Hinge = NewObject<UPharaonSailHinge>(this);
+	Hinge->Joint = Joint;
+	Sail->GetBodyComponent()->OnBox3DHit.AddDynamic(Hinge, &UPharaonSailHinge::OnDanglingSailHit);
+	SailHinges.Add(Hinge);
+
+	SailDetached[SailIndex] = true;
+	DetachedSailActors[SailIndex] = Sail;
+
+	static const TCHAR* SailNames[] = { TEXT("Foresail"), TEXT("Mainsail"), TEXT("Mizzensail") };
+	OnPartFractured.Broadcast(FName(SailNames[SailIndex]));
+	UE_LOG(LogPharaon, Warning, TEXT("MONTE CRISTO SAIL SHOT AWAY - SAIL %d SWINGS FROM THE YARD ON ITS PIVOT"), SailIndex);
+}
+
+void UPharaonSailHinge::OnDanglingSailHit(AActor* /*OtherActor*/, FVector /*ImpactPoint*/, FVector /*ImpactNormal*/, float /*ApproachSpeedCmS*/)
+{
+	// Second direct strike: cut the halyard. Detach() destroys the joint (post-step,
+	// event dispatch — safe) so the sail falls free and floats away. Idempotent: once
+	// the joint is gone Detach() is a cheap no-op.
+	if (Joint)
+	{
+		Joint->Detach();
+		UE_LOG(LogPharaon, Warning, TEXT("SAIL CUT FREE - HALYARD PARTED, CANVAS ON THE WATER"));
 	}
 }
 

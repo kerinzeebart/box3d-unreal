@@ -90,6 +90,16 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Flooding", meta = (ClampMin = "0", ClampMax = "1"))
 	float FreeSurfaceBias = 0.35f;
 
+	/** Override the hull bounds (body-local cm) the compartment grid + flood capacity
+	 *  are built from, instead of the union of the body's collision shapes. Set a
+	 *  NON-zero half extent to pin flooding to the ACTUAL hull so decorative or
+	 *  above-deck shapes (e.g. sail collision proxies) don't inflate the flooded
+	 *  volume; zero (default) keeps the shape-derived bounds. Must be set before the
+	 *  first simulation step (bounds derive once, on first pre-step with a valid
+	 *  body). No-op afterwards. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Flooding")
+	void SetHullBoundsOverride(FVector CenterCm, FVector HalfExtentCm);
+
 	/** Punch a hole at a body-local point (cm) with the given area (cm^2). Returns
 	 *  the breach id (index) or -1 if the input is degenerate. */
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Flooding")
@@ -113,6 +123,15 @@ public:
 	 *  OnSinkingStateChanged, so a HUD flood gauge scales its fill against it. */
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Flooding")
 	float GetTotalCapacityLiters() const;
+
+	/** Public read-only wrapper over the private compartment mapping: the index of
+	 *  the compartment a body-local point (cm) falls in (X = length division, Y =
+	 *  beam division, packed Ix*GridY+Iy), or -1 until the hull bounds are derived
+	 *  (first pre-step with a valid body). Const, no side effects — hull-hit code
+	 *  buckets damage per compartment through this. Out-of-bounds points clamp to
+	 *  the nearest edge compartment (never -1 once bounds are known). */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Flooding")
+	int32 GetCompartmentForLocalPoint(FVector BodyLocalPointCm) const { return CompartmentForLocalPoint(BodyLocalPointCm); }
 
 	// --- Editor visualization read access ------------------------------------
 	// Read-only const accessors consumed by the Box3DEditor component visualizer
@@ -180,6 +199,13 @@ private:
 	// Hull bounds in body-local space (cm), derived at first-valid-body init.
 	FVector BoundsMinCm = FVector::ZeroVector;
 	FVector BoundsSizeCm = FVector::ZeroVector;
+
+	// Optional explicit hull-bounds override (body-local cm). When bHasBoundsOverride
+	// is set, EnsureInitialized uses these instead of the shape-union AABB, so
+	// above-deck shapes never inflate the flooded volume.
+	FVector BoundsOverrideCenterCm = FVector::ZeroVector;
+	FVector BoundsOverrideHalfExtentCm = FVector::ZeroVector;
+	bool bHasBoundsOverride = false;
 	double CompartmentCapacityCm3 = 0.0; // per compartment (equal share of hull volume)
 	double GravityAccelMS2 = 9.81;
 

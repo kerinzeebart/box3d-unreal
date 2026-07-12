@@ -12,6 +12,7 @@ class USpringArmComponent;
 class UCameraComponent;
 class UBox3DBodyComponent;
 class UBox3DBoxShapeComponent;
+class UBox3DRevoluteJointComponent;
 class UBox3DWorldSubsystem;
 class UBox3DFloodingComponent;
 class UBox3DDebrisPoolComponent;
@@ -34,6 +35,29 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FPharaonHullBreachedSignature, FV
  *  as a live Box3D body. PartName is the human-readable part label (e.g. "Main
  *  Mast", "Anchor") for a HUD event feed / kill log. Cosmetic hook only. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPharaonPartFracturedSignature, FName, PartName);
+
+/**
+ * Cuts a dangling sail's halyard on its SECOND direct hit. A sail struck by a
+ * cannonball detaches as a live Box3D body pinned to the ship by a revolute joint
+ * (it swings fore-aft from its yard); this listener is bound to that sail body's
+ * OnBox3DHit, so a further direct strike destroys the joint and the sail falls
+ * free to float away. Deterministic and event-driven — no timers; Detach() runs
+ * post-step (event dispatch), where destroying a joint is safe.
+ */
+UCLASS()
+class UPharaonSailHinge : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	/** The revolute joint pinning the sail to the mast; destroyed on the next hit. */
+	UPROPERTY()
+	TObjectPtr<UBox3DRevoluteJointComponent> Joint;
+
+	/** Bound to the dangling sail body's OnBox3DHit — a second direct hit frees it. */
+	UFUNCTION()
+	void OnDanglingSailHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS);
+};
 
 /**
  * "Operation Pharaon" player-sailable galleon — a Box3D-driven ship whose motion
@@ -200,6 +224,22 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
 	TObjectPtr<UStaticMeshComponent> AnchorHolderMesh;
 
+	// --- Sail collision proxies. Thin, near-massless box shapes on the ship body,
+	//     one per sail, so a cannonball crossing a sail raises a hit whose
+	//     ImpactPoint lands inside that sail's bounds — the signal for a DIRECT sail
+	//     hit (cloth), distinct from a hull hit. bContactEvents + bEnableHitEvents on;
+	//     tiny density so hull mass/draft do not shift. Indices: 0 fore, 1 main,
+	//     2 mizzen (mast-mesh order). ---
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UBox3DBoxShapeComponent> ForeSailShape;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UBox3DBoxShapeComponent> MainSailShape;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Parts")
+	TObjectPtr<UBox3DBoxShapeComponent> MizzenSailShape;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<USpringArmComponent> SpringArm;
 
@@ -318,6 +358,24 @@ public:
 	/** Anchor-holder offset relative to the ANCHOR component (cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
 	FVector AnchorHolderRelativeOffset = FVector(0.0, 60.0, 0.0);
+
+	/** Half extents (cm) of each sail's thin collision proxy: X = half fore-aft
+	 *  span of the cloth, Y = half thickness (athwartships — a broadside round
+	 *  punches through this thin axis), Z = half height. Wide/tall enough that a
+	 *  ball through the sail area registers; thin enough it barely stops the round. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts")
+	FVector SailShapeHalfExtent = FVector(500.0, 12.0, 700.0);
+
+	/** Density (kg/m^3) of a sail collision proxy. DELIBERATELY near-zero so the
+	 *  three sail shapes add no measurable mass or draft to the compound hull body
+	 *  (guards Box3D.Pharaon.ShipFloatsUpright's draft band). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts", meta = (ClampMin = "0"))
+	float SailShapeDensity = 0.1f;
+
+	/** Outward+up kick (cm/s) added to a directly-hit sail as it detaches, biased
+	 *  along the impact normal. Small — the sail mostly hangs from its pivot. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Parts", meta = (ClampMin = "0"))
+	float SailDetachKickCmS = 150.0f;
 
 	/** Per-part-type local rotation of the mesh asset in its own frame (art packs
 	 *  disagree on which axis a part points along). Defaults are sensible; tune in
@@ -890,8 +948,52 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
 	int32 GetFracturedPartCount() const;
 
+	// --- Sails: direct-hit-only, detach on a pivot ---------------------------
+
+	/** Independently-detachable sails: 0 fore, 1 main, 2 mizzen (mast-mesh order). */
+	static constexpr int32 NumSails = 3;
+
+	/** Sail index (0 fore, 1 main, 2 mizzen) whose thin collision box contains the
+	 *  BODY-LOCAL point (cm) and which is still attached, else INDEX_NONE. Pure
+	 *  deterministic geometry — the hull hit handler uses it to tell a cloth strike
+	 *  from a hull strike. */
+	int32 SailIndexAtLocalPoint(const FVector& BodyLocalPointCm) const;
+
+	/** Detach sail SailIndex as a live Box3D body pinned to the ship by a revolute
+	 *  joint at its yard (top-centre), the hinge axis athwartships so it swings
+	 *  fore-aft like a flag off its halyard. A second direct hit to the dangling
+	 *  sail body cuts the joint (see UPharaonSailHinge). Idempotent; ImpactNormal
+	 *  biases the initial swing. Safe post-step (event dispatch). */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	void DetachSail(int32 SailIndex, const FVector& ImpactNormal);
+
+	/** True once sail SailIndex has been struck off onto its pivot. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	bool IsSailDetached(int32 SailIndex) const { return SailDetached.IsValidIndex(SailIndex) && SailDetached[SailIndex]; }
+
+	/** The detached body actor for a sail, or null while it is still bent on. */
+	ABox3DBodyActor* GetDetachedSailActor(int32 SailIndex) const
+	{
+		return DetachedSailActors.IsValidIndex(SailIndex) ? DetachedSailActors[SailIndex].Get() : nullptr;
+	}
+
+	/** Body->OnBox3DHit listener (public so automation can drive a synthetic hit):
+	 *  intercept a direct SAIL strike first (detach the sail, no hull breach),
+	 *  otherwise derive the breach tier, punch the flood hole, throw debris, book
+	 *  damage, broadcast OnHullBreached, and run the enemy chunk hook. Runs
+	 *  post-step (event dispatch) — safe for AddBreach/SpawnBurst/spawns. */
+	UFUNCTION()
+	void HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS);
+
 protected:
 	virtual void BeginPlay() override;
+
+	/** Hook run after a hull hit is fully processed (breach + debris + damage
+	 *  booked). Base: no-op. APharaonEnemyShip overrides it to accumulate hits per
+	 *  flooding compartment and blow fractured hull chunks off. BodyLocalPointCm is
+	 *  the impact in body-local cm; runs post-step (event dispatch). */
+	virtual void OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
+		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS) {}
 
 private:
 	UBox3DWorldSubsystem* GetSubsystem() const;
@@ -949,13 +1051,12 @@ private:
 	 *  OnConstruction; a no-op wherever the art pack is absent. */
 	void RebuildCannonVisuals();
 
-	/** Body->OnBox3DHit listener: derive the breach tier from the closing speed,
-	 *  punch the hole into the flooding model, throw splinter debris, book the
-	 *  impulse on the existing damage meter and broadcast OnHullBreached. Runs
-	 *  post-step (event dispatch), so AddBreach/SpawnBurst are safe here; it never
-	 *  destroys an actor. */
-	UFUNCTION()
-	void HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS);
+	// Sail helpers. Body-local centre of a sail's proxy (mast base + sail offset),
+	// and the sail's cosmetic/collision components (0 fore, 1 main, 2 mizzen).
+	FVector GetSailShapeCenterLocal(int32 SailIndex) const;
+	UStaticMeshComponent* GetSailMeshComponent(int32 SailIndex) const;
+	UBox3DBoxShapeComponent* GetSailShapeComponent(int32 SailIndex) const;
+	TSoftObjectPtr<UStaticMesh> GetSailMeshOverride(int32 SailIndex) const;
 
 	/** Spawn a cosmetic APharaonImpactGlow at WorldPoint sized by breach tier, and
 	 *  keep at most MaxLiveGlows alive (oldest destroyed first). Pack-gated: a no-op
@@ -996,6 +1097,14 @@ private:
 	TArray<bool> PartFractured;
 	TArray<TWeakObjectPtr<ABox3DBodyActor>> FracturedPartActors;
 	int32 DamageFracturesTriggered = 0;
+
+	// Sail detach state, sized NumSails at BeginPlay. SailHinges keeps the per-sail
+	// "second hit frees it" listeners alive (bound to each dangling sail body).
+	TArray<bool> SailDetached;
+	TArray<TWeakObjectPtr<ABox3DBodyActor>> DetachedSailActors;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UPharaonSailHinge>> SailHinges;
 
 	// Cosmetic deck-gun meshes, rebuilt by RebuildCannonVisuals.
 	UPROPERTY(Transient)

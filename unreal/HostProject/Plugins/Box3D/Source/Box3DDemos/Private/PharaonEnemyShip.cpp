@@ -4,12 +4,33 @@
 #include "PharaonLog.h"
 
 #include "Box3DBodyComponent.h"
+#include "Box3DDebrisPoolComponent.h"
+#include "Box3DFloodingComponent.h"
+
+#include "Components/StaticMeshComponent.h"
+#include "GeometryCollection/GeometryCollectionComponent.h"
+#include "GeometryCollection/GeometryCollectionObject.h"
+#include "Misc/PackageName.h"
+#include "UObject/UObjectThreadContext.h"
 
 APharaonEnemyShip::APharaonEnemyShip()
 {
 	// An AI hull, not the player's: never auto-possess player 0 (the Monte Cristo
 	// keeps it). Everything else inherits from APharaonShipPawn.
 	AutoPossessPlayer = EAutoReceiveInput::Disabled;
+
+	// Showcase fractured-hull GC (soft + pack-gated). Object name repeats the folder
+	// (…/SM_ShipMainBody_00_SM_ShipMainBody_00/GC_SM_ShipMainBody_00_Fractured). Only
+	// resolves where the PharaonAssets pack ships; CI/HostProject keeps the static
+	// HullMesh path (ApplyFracturedHullGC bails), so all existing tests stay green.
+	FracturedHullGC = TSoftObjectPtr<UGeometryCollection>(FSoftObjectPath(
+		TEXT("/Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00_SM_ShipMainBody_00/GC_SM_ShipMainBody_00_Fractured.GC_SM_ShipMainBody_00_Fractured")));
+}
+
+void APharaonEnemyShip::BeginPlay()
+{
+	Super::BeginPlay();
+	ApplyFracturedHullGC();
 }
 
 int32 APharaonEnemyShip::GetEngagementSide() const
@@ -93,6 +114,158 @@ void APharaonEnemyShip::UpdateSail(float DeltaSeconds)
 		{
 			UE_LOG(LogPharaon, Log, TEXT("HOSTILE MAN-O-WAR: %s BROADSIDE AT THE MONTE CRISTO (%d GUNS)"),
 				Side > 0 ? TEXT("STARBOARD") : TEXT("PORT"), Fired);
+		}
+	}
+}
+
+// --- Fractured hull GC + Box3D chunk blow-off --------------------------------
+
+int32 APharaonEnemyShip::GetCompartmentHitCount(int32 Comp) const
+{
+	const int32* Found = CompartmentHitCount.Find(Comp);
+	return Found ? *Found : 0;
+}
+
+void APharaonEnemyShip::ApplyFracturedHullGC()
+{
+	if (HullGCComp || FracturedHullGC.IsNull() || !Body)
+	{
+		return;
+	}
+	// Pack-gated resolve (same policy as PharaonMeshFit): never load from a
+	// constructor, and only where the package actually exists.
+	if (FUObjectThreadContext::Get().IsInConstructor > 0)
+	{
+		return;
+	}
+	const FString Pkg = FracturedHullGC.ToSoftObjectPath().GetLongPackageName();
+	if (Pkg.IsEmpty() || !FPackageName::DoesPackageExist(Pkg))
+	{
+		return; // no showcase pack — keep the static HullMesh path (CI stays green)
+	}
+	UGeometryCollection* GC = FracturedHullGC.LoadSynchronous();
+	if (!GC)
+	{
+		return;
+	}
+
+	// Mount RENDER-ONLY: SetSimulatePhysics(false) means Chaos registers no proxy at
+	// all (verified: UE 5.8 GeometryCollectionComponent.cpp:1335) — the piece just
+	// renders and follows its attach parent. The Box3D body stays the ONLY mover.
+	HullGCComp = NewObject<UGeometryCollectionComponent>(this, TEXT("FracturedHull"));
+	HullGCComp->SetRestCollection(GC);
+	HullGCComp->SetSimulatePhysics(false);
+	HullGCComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HullGCComp->SetGenerateOverlapEvents(false);
+	HullGCComp->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+	// Same art-frame gymnastics as HullMesh (Y-along-length -> X-forward body).
+	HullGCComp->SetRelativeLocationAndRotation(MeshRelativeLocation, MeshRelativeRotation);
+	HullGCComp->RegisterComponent();
+
+	// The GC now IS the hull visual: hide the static hull mesh.
+	if (HullMesh)
+	{
+		HullMesh->SetVisibility(false);
+	}
+	UE_LOG(LogPharaon, Log,
+		TEXT("ENEMY MAN-O-WAR: fractured hull GC mounted (render-only, Box3D-driven)"));
+}
+
+void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
+	const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS)
+{
+	// Bucket the hit by flooding compartment (deterministic pure ints; -1 before the
+	// hull bounds are derived — its own bucket, still consistent frame to frame).
+	int32 Comp = -1;
+	if (Flooding)
+	{
+		Comp = Flooding->GetCompartmentForLocalPoint(BodyLocalPointCm);
+	}
+	const int32 Count = (CompartmentHitCount.FindOrAdd(Comp) += 1);
+
+	// Blow chunks on the 2nd hit in a compartment, or immediately on a tier-3 hit —
+	// exactly ONCE per compartment (a released compartment never re-releases). The
+	// base HandleHullHit already booked the breach + flood + damage for this hit, so
+	// we do NOT re-book any of it here (no double-booking).
+	const bool bTrigger = !ReleasedCompartments.Contains(Comp) && (Count >= 2 || Tier >= 3);
+	if (!bTrigger)
+	{
+		return;
+	}
+	ReleasedCompartments.Add(Comp);
+	++ChunkReleaseCount;
+
+	const int32 K = (Tier >= 3) ? 4 : (Tier >= 2) ? 3 : 2; // nearest-K by tier
+	ReleaseHullChunksNear(ImpactPoint, K, ImpactorVelCmS);
+
+	UE_LOG(LogPharaon, Warning,
+		TEXT("ENEMY HULL CHUNKS BLOWN OFF - compartment %d (hit #%d, tier %d), K=%d"),
+		Comp, Count, Tier, K);
+}
+
+void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 K, const FVector& ImpactorVelCmS)
+{
+	K = FMath::Max(K, 1);
+	const FVector BurstNormal(0.0, 0.0, 1.0); // debris fan-out reference (up)
+
+	// Preferred path: hide the K nearest still-present chunk transforms in the GC so
+	// the hull visibly loses its actual fractured pieces (holes appear), and record
+	// their centroids to spawn matching Box3D debris there. Pack-gated: only when the
+	// GC actually mounted (showcase). Uses the clean public transform API
+	// (GetLocalRestTransforms / SetLocalRestTransforms — UE 5.8). No public per-index
+	// hide flag exists, so a hidden piece is collapsed to a point (the same trick the
+	// editor Fracture "Hide" attribute applies by zeroing the transform matrix).
+	TArray<FVector> BurstCentroids;
+	if (HullGCComp && HullGCComp->GetRestCollection())
+	{
+		TArray<FTransform> Local = HullGCComp->GetLocalRestTransforms();
+		const FTransform CompXf = HullGCComp->GetComponentTransform();
+
+		TArray<int32> Candidates;
+		Candidates.Reserve(Local.Num());
+		for (int32 i = 0; i < Local.Num(); ++i)
+		{
+			if (!HiddenChunks.Contains(i))
+			{
+				Candidates.Add(i);
+			}
+		}
+		Candidates.Sort([&Local, &CompXf, &WorldImpact](int32 A, int32 B)
+		{
+			const double DA = FVector::DistSquared(CompXf.TransformPosition(Local[A].GetLocation()), WorldImpact);
+			const double DB = FVector::DistSquared(CompXf.TransformPosition(Local[B].GetLocation()), WorldImpact);
+			return DA < DB;
+		});
+
+		const int32 Take = FMath::Min(K, Candidates.Num());
+		for (int32 n = 0; n < Take; ++n)
+		{
+			const int32 Idx = Candidates[n];
+			BurstCentroids.Add(CompXf.TransformPosition(Local[Idx].GetLocation()));
+			Local[Idx].SetScale3D(FVector(KINDA_SMALL_NUMBER)); // collapse => hidden piece
+			HiddenChunks.Add(Idx);
+		}
+		if (Take > 0)
+		{
+			HullGCComp->SetLocalRestTransforms(Local, /*bOnlyLeaves*/ false);
+		}
+	}
+
+	// Burst matching Box3D HeavyDebris so the flying pieces splash/float like every
+	// other wreck: at the hidden chunk centroids (showcase) inheriting the impactor's
+	// velocity, or K pieces at the impact point when there is no GC (headless path).
+	if (HeavyDebris)
+	{
+		if (BurstCentroids.Num() > 0)
+		{
+			for (const FVector& C : BurstCentroids)
+			{
+				HeavyDebris->SpawnBurst(C, BurstNormal, ImpactorVelCmS, 1);
+			}
+		}
+		else
+		{
+			HeavyDebris->SpawnBurst(WorldImpact, BurstNormal, ImpactorVelCmS, K);
 		}
 	}
 }

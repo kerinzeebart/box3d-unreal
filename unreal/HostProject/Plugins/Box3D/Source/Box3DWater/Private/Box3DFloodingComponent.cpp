@@ -196,6 +196,17 @@ bool UBox3DFloodingComponent::EnsureInitialized()
 	BoundsMinCm = CornerA.ComponentMin(CornerB);
 	BoundsSizeCm = CornerA.ComponentMax(CornerB) - BoundsMinCm;
 
+	// Explicit hull-bounds override (e.g. a ship pinning flooding to its real hull so
+	// above-deck sail proxies don't inflate the flooded volume) wins over the shape
+	// union. Marks the AABB valid so a body made only of "excluded" shapes can't be
+	// mis-flagged degenerate.
+	if (bHasBoundsOverride)
+	{
+		BoundsMinCm = BoundsOverrideCenterCm - BoundsOverrideHalfExtentCm;
+		BoundsSizeCm = BoundsOverrideHalfExtentCm * 2.0;
+		bHaveAabb = true;
+	}
+
 	const double HullVolumeCm3 = double(BoundsSizeCm.X) * double(BoundsSizeCm.Y) * double(BoundsSizeCm.Z);
 	const int32 NComp = NumCompartments();
 	CompartmentCapacityCm3 = NComp > 0 ? HullVolumeCm3 / double(NComp) : 0.0;
@@ -425,6 +436,13 @@ void UBox3DFloodingComponent::HandlePreStep(UBox3DWorldSubsystem& InSubsystem, i
 		bSinking = bNowSinking;
 		OnSinkingStateChanged.Broadcast(bSinking);
 	}
+}
+
+void UBox3DFloodingComponent::SetHullBoundsOverride(FVector CenterCm, FVector HalfExtentCm)
+{
+	BoundsOverrideCenterCm = CenterCm;
+	BoundsOverrideHalfExtentCm = HalfExtentCm;
+	bHasBoundsOverride = !HalfExtentCm.IsNearlyZero();
 }
 
 int32 UBox3DFloodingComponent::AddBreach(FVector BodyLocalPointCm, float HoleAreaCm2)

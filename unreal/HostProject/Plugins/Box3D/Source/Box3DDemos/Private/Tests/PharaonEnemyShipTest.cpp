@@ -29,8 +29,11 @@
 #include "PharaonResourceComponent.h"
 #include "PharaonShipPawn.h"
 
+#include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
+#include "Box3DDebrisPoolComponent.h"
 #include "Box3DFloodingComponent.h"
+#include "Box3DRevoluteJointComponent.h"
 #include "Box3DWorldSubsystem.h"
 
 #include "Engine/Engine.h"
@@ -279,6 +282,136 @@ bool FPharaonEnemyFiresAbeamTest::RunTest(const FString& Parameters)
 			++Balls;
 		}
 		bOk &= TestEqual(TEXT("One round per starboard gun airborne"), Balls, Enemy->NumGunsPerSide);
+	}
+	TearDownEnemyWorld(World);
+	return bOk;
+}
+
+// Two cannonball hits in the SAME flooding compartment blow fractured hull chunks
+// off the enemy man-o'-war. The first hit only books its breach; the second (same
+// compartment) trips the chunk blow-off EXACTLY ONCE — a matching Box3D HeavyDebris
+// burst fires and the flooding breaches are recorded. A third hit in that
+// compartment does NOT re-release (idempotent per compartment). Headless: no GC
+// asset, so this exercises the accumulator + debris/breach/damage bookkeeping side
+// of the pipeline; the GC-visual chunk-hide is pack-gated and not headless-testable.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonSecondHitBlowsChunksTest, "Box3D.Pharaon.SecondHitBlowsHullChunks", PharaonEnemyTestFlags)
+bool FPharaonSecondHitBlowsChunksTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonChunkBlowoff"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownEnemyWorld(World); return false; }
+
+		APharaonEnemyShip* Enemy = SpawnEnemy(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Enemy"), Enemy) || !TestNotNull(TEXT("Flooding"), Enemy->Flooding.Get())
+			|| !TestNotNull(TEXT("HeavyDebris"), Enemy->HeavyDebris.Get()))
+		{
+			TearDownEnemyWorld(World);
+			return false;
+		}
+		Enemy->bHasWaypoint = false; // hold station; only the hull-hit pipeline is under test
+
+		// Isolate the chunk-release HeavyDebris burst: zero the normal breach path's
+		// own tiered heavy counts, so any active heavy chunk comes ONLY from a blow-off.
+		Enemy->HeavyDebrisSmall = 0;
+		Enemy->HeavyDebrisMedium = 0;
+		Enemy->HeavyDebrisLarge = 0;
+
+		// Settle so the flooding bounds/compartments are derived before we bucket hits.
+		for (int32 i = 0; i < 120; ++i) { Enemy->UpdateSail(DT); Sub->Tick(DT); }
+
+		// A hull point amidships, below deck (not inside any sail proxy). The SAME
+		// world point twice => the same flooding compartment.
+		const FVector LocalImpact(0.0, 400.0, -200.0);
+		const FVector WorldImpact = Enemy->GetActorTransform().TransformPosition(LocalImpact);
+		const FVector Normal(0.0, -1.0, 0.0);
+		const float MediumSpeed = Enemy->BreachSpeedMedium + 100.0f; // tier 2 => K = 3
+		const int32 Comp = Enemy->Flooding->GetCompartmentForLocalPoint(LocalImpact);
+
+		bOk &= TestEqual(TEXT("No chunk release before any hit"), Enemy->GetChunkReleaseCount(), 0);
+
+		// Hit 1: books a breach + damage, but chunks do NOT blow yet (first hit).
+		Enemy->HandleHullHit(nullptr, WorldImpact, Normal, MediumSpeed);
+		bOk &= TestEqual(TEXT("One breach booked after hit 1"), Enemy->GetHullBreachCount(), 1);
+		bOk &= TestEqual(TEXT("Compartment tallied one hit"), Enemy->GetCompartmentHitCount(Comp), 1);
+		bOk &= TestEqual(TEXT("No chunk release on the FIRST hit"), Enemy->GetChunkReleaseCount(), 0);
+		bOk &= TestEqual(TEXT("No heavy debris from the normal path (zeroed)"), Enemy->HeavyDebris->GetActiveCount(), 0);
+
+		// Hit 2 (same compartment): chunks blow off EXACTLY ONCE + a heavy-debris burst.
+		Enemy->HandleHullHit(nullptr, WorldImpact, Normal, MediumSpeed);
+		bOk &= TestEqual(TEXT("Two breaches booked after hit 2"), Enemy->GetHullBreachCount(), 2);
+		bOk &= TestEqual(TEXT("Chunk release fired exactly once"), Enemy->GetChunkReleaseCount(), 1);
+		bOk &= TestTrue(FString::Printf(TEXT("HeavyDebris burst on blow-off (active=%d)"), Enemy->HeavyDebris->GetActiveCount()),
+			Enemy->HeavyDebris->GetActiveCount() > 0);
+		bOk &= TestTrue(FString::Printf(TEXT("Flooding recorded breaches (%d)"), Enemy->Flooding->GetBreaches().Num()),
+			Enemy->Flooding->GetBreaches().Num() >= 2);
+
+		// Hit 3 (same compartment): STILL exactly one release (idempotent per compartment).
+		Enemy->HandleHullHit(nullptr, WorldImpact, Normal, MediumSpeed);
+		bOk &= TestEqual(TEXT("Chunk release stays one per compartment"), Enemy->GetChunkReleaseCount(), 1);
+	}
+	TearDownEnemyWorld(World);
+	return bOk;
+}
+
+// A sail breaks off ONLY when a cannonball strikes the canvas directly. A hit whose
+// ImpactPoint lies inside a sail's bounds detaches that sail as a live Box3D body
+// pinned by a revolute joint (it swings from the yard) and books NO hull breach or
+// damage — a ball through canvas does not hole the hull. A hit on the keel instead
+// drives the normal hull-breach path and leaves every sail bent on.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonSailDirectHitTest, "Box3D.Pharaon.SailDetachesOnlyOnDirectHit", PharaonEnemyTestFlags)
+bool FPharaonSailDirectHitTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonSailDetach"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownEnemyWorld(World); return false; }
+
+		// A plain player-class galleon (sails are a base-class feature).
+		APharaonShipPawn* Ship = SpawnGunner(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Ship"), Ship) || !TestNotNull(TEXT("Mainsail mesh"), Ship->MainSailMesh.Get()))
+		{
+			TearDownEnemyWorld(World);
+			return false;
+		}
+		Ship->SetSailSetting(0.0f);
+		for (int32 i = 0; i < 120; ++i) { Ship->UpdateSail(DT); Sub->Tick(DT); }
+
+		const int32 BreachesBefore = Ship->GetHullBreachCount();
+		const float DamageBefore = Ship->GetHullDamage();
+		// A fast round would be a LARGE hull breach anywhere on the hull — proving the
+		// sail path is chosen by LOCATION, not by being a weak hit.
+		const float FastSpeed = Ship->BreachSpeedLarge + 1000.0f;
+		const FVector Normal(0.0, -1.0, 0.0);
+
+		// (a) A ball THROUGH THE MAINSAIL (its cloth centre): detach onto a pivot, no breach.
+		const FVector SailWorld = Ship->MainSailMesh->GetComponentLocation();
+		Ship->HandleHullHit(nullptr, SailWorld, Normal, FastSpeed);
+
+		bOk &= TestTrue(TEXT("Mainsail detached on a direct hit"), Ship->IsSailDetached(1));
+		ABox3DBodyActor* SailActor = Ship->GetDetachedSailActor(1);
+		bOk &= TestNotNull(TEXT("Sail body actor spawned"), SailActor);
+		bOk &= TestEqual(TEXT("Sail hit books NO hull breach"), Ship->GetHullBreachCount(), BreachesBefore);
+		bOk &= TestEqual(TEXT("Sail hit books NO hull damage"), Ship->GetHullDamage(), DamageBefore);
+
+		// The sail is pinned by a revolute joint (lazy-formed once both bodies valid).
+		Sub->Tick(DT);
+		UBox3DRevoluteJointComponent* Joint =
+			SailActor ? SailActor->FindComponentByClass<UBox3DRevoluteJointComponent>() : nullptr;
+		bOk &= TestNotNull(TEXT("Sail pinned by a revolute joint"), Joint);
+		if (Joint)
+		{
+			bOk &= TestTrue(TEXT("Sail joint is live"), Joint->HasValidJoint());
+		}
+
+		// (b) A hit on the KEEL (well below deck) drives the HULL path; sails stay bent on.
+		const FVector KeelWorld = Ship->GetActorTransform().TransformPosition(FVector(0.0, 400.0, -200.0));
+		Ship->HandleHullHit(nullptr, KeelWorld, Normal, FastSpeed);
+		bOk &= TestTrue(TEXT("Keel hit punches a hull breach"), Ship->GetHullBreachCount() > BreachesBefore);
+		bOk &= TestFalse(TEXT("Foresail still bent on after a hull hit"), Ship->IsSailDetached(0));
+		bOk &= TestFalse(TEXT("Mizzensail still bent on after a hull hit"), Ship->IsSailDetached(2));
 	}
 	TearDownEnemyWorld(World);
 	return bOk;

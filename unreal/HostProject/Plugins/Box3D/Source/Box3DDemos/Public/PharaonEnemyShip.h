@@ -6,6 +6,9 @@
 #include "PharaonShipPawn.h"
 #include "PharaonEnemyShip.generated.h"
 
+class UGeometryCollection;
+class UGeometryCollectionComponent;
+
 /**
  * "Operation Pharaon" hostile man-o'-war — a Box3D-driven galleon that fights
  * back. It is a plain APharaonShipPawn subclass (same emergent hull, buoyancy,
@@ -77,8 +80,75 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|AI")
 	int32 GetEngagementSide() const;
 
+	// --- Fractured hull (Geometry Collection) + Box3D chunk blow-off ----------
+
+	/** The showcase fractured-hull Geometry Collection. Mounted RENDER-ONLY
+	 *  (Chaos does not simulate it — SetSimulatePhysics(false)) and anchored to the
+	 *  Box3D body, which stays the ONLY thing that moves the ship. Soft + pack-gated:
+	 *  where the pack is absent (CI/HostProject) this stays null and the static
+	 *  HullMesh path is kept, so every existing test still runs. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
+	TSoftObjectPtr<UGeometryCollection> FracturedHullGC;
+
+	/** Fallback switch: if a per-chunk hide were NOT available we would release
+	 *  chunks via a Chaos strain/field (cosmetic-only, no Box3D interaction). It is
+	 *  NOT needed — UE 5.8 exposes SetLocalRestTransforms, so the preferred path
+	 *  (hide the actual fractured pieces + burst Box3D debris) is used. Left as a
+	 *  documented, default-off escape hatch. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
+	bool bChaosChunkRelease = false;
+
+	/** How many chunk-release EVENTS have fired (one per compartment that reached
+	 *  its blow-off trigger). Deterministic bookkeeping — a HUD/QA/test hook. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	int32 GetChunkReleaseCount() const { return ChunkReleaseCount; }
+
+	/** Accumulated cannonball hits booked against flooding compartment Comp so far. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	int32 GetCompartmentHitCount(int32 Comp) const;
+
+	/** Total GC chunks hidden (blown off) so far. 0 without the GC asset. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	int32 GetHiddenChunkCount() const { return HiddenChunks.Num(); }
+
+protected:
+	virtual void BeginPlay() override;
+
+	/** Per-compartment hit accumulation + chunk blow-off. On the 2nd hit in a
+	 *  compartment (or immediately on a tier-3), release the K nearest chunks
+	 *  (K = 2/3/4 by tier), ONCE per compartment. Breach/flood/damage were already
+	 *  booked by the base HandleHullHit — this hook does NOT re-book them. */
+	virtual void OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
+		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS) override;
+
 private:
 	/** Set SailSetting / RudderInput to chase WaypointWorld (no-op when the AI has
 	 *  no waypoint, leaving the hull to station-keep). */
 	void RunAISteering();
+
+	/** Resolve the soft GC (pack-gated) and, if present, hide the static HullMesh
+	 *  and mount a render-only kinematic UGeometryCollectionComponent on the Box3D
+	 *  body using the same MeshRelativeRotation/Location as HullMesh. */
+	void ApplyFracturedHullGC();
+
+	/** Release the K nearest hull chunks to WorldImpact: (preferred) hide those GC
+	 *  chunk transforms so the hull loses its actual fractured pieces, AND burst K
+	 *  Box3D HeavyDebris at the chunk centroids inheriting ImpactorVelCmS so the
+	 *  flying pieces splash/float like all wreckage. Without the GC asset it just
+	 *  bursts K debris at the impact (the headless-testable path). */
+	void ReleaseHullChunksNear(const FVector& WorldImpact, int32 K, const FVector& ImpactorVelCmS);
+
+	/** Mounted render-only fractured hull; null without the pack. */
+	UPROPERTY(Transient)
+	TObjectPtr<UGeometryCollectionComponent> HullGCComp;
+
+	/** Per-compartment cannonball-hit tally and one-shot "already blew chunks" latch
+	 *  (keyed by flooding compartment index; -1 buckets pre-bounds hits). */
+	TMap<int32, int32> CompartmentHitCount;
+	TSet<int32> ReleasedCompartments;
+
+	/** GC transform indices already hidden (blown off), so we never re-hide one. */
+	TSet<int32> HiddenChunks;
+
+	int32 ChunkReleaseCount = 0;
 };
