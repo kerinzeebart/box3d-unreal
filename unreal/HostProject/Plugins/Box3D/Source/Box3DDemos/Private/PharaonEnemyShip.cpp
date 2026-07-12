@@ -1,6 +1,7 @@
 // Copyright 2026 kerinzeebart. All Rights Reserved.
 
 #include "PharaonEnemyShip.h"
+#include "PharaonCannonball.h"
 #include "PharaonLog.h"
 #include "PharaonSalvage.h"
 
@@ -177,7 +178,7 @@ void APharaonEnemyShip::ApplyFracturedHullGC()
 }
 
 void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
-	const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS)
+	const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS, AActor* ImpactActor)
 {
 	// "Good hits make cargo fly off": a big (tier-3) breach on the enemy ejects one
 	// salvage cask from the deck near the impact, inheriting the ship's own way plus an
@@ -208,7 +209,9 @@ void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVe
 	// exactly ONCE per compartment (a released compartment never re-releases). The
 	// base HandleHullHit already booked the breach + flood + damage for this hit, so
 	// we do NOT re-book any of it here (no double-booking).
-	const bool bTrigger = !ReleasedCompartments.Contains(Comp) && (Count >= 2 || Tier >= 3);
+	const bool bDirectCannonball = ImpactActor && ImpactActor->IsA<APharaonCannonball>();
+	const bool bTrigger = bDirectCannonball
+		|| (!ReleasedCompartments.Contains(Comp) && (Count >= 2 || Tier >= 3));
 	if (!bTrigger)
 	{
 		return;
@@ -216,7 +219,9 @@ void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVe
 	ReleasedCompartments.Add(Comp);
 	++ChunkReleaseCount;
 
-	const int32 K = (Tier >= 3) ? 4 : (Tier >= 2) ? 3 : 2; // nearest-K by tier
+	// A direct cannon strike must read immediately at combat distance. Six leaves
+	// creates an obvious hole; non-cannon damage keeps the restrained tier ladder.
+	const int32 K = bDirectCannonball ? 6 : (Tier >= 3) ? 4 : (Tier >= 2) ? 3 : 2;
 	ReleaseHullChunksNear(ImpactPoint, K, ImpactorVelCmS);
 
 	UE_LOG(LogPharaon, Warning,

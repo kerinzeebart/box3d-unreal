@@ -82,6 +82,13 @@ public:
 		meta = (EditCondition = "SurfaceMode == EBox3DWaterSurfaceMode::WaterBody"))
 	TSoftObjectPtr<AActor> WaterBodyActor;
 
+	/** WaterBody mode only: scales the engine Water wave displacement around the
+	 *  component's base Z. Keep 1 for native Water materials; showcase materials
+	 *  with independent WPO can use this to match their visible amplitude. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Water",
+		meta = (EditCondition = "SurfaceMode == EBox3DWaterSurfaceMode::WaterBody", ClampMin = "0"))
+	float WaterBodyWaveAmplitudeScale = 1.0f;
+
 	/** Flat resting water height, in cm (UE world Z). Ignored in WaterBody mode. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Box3D|Water",
 		meta = (EditCondition = "SurfaceMode == EBox3DWaterSurfaceMode::AnalyticWaves"))

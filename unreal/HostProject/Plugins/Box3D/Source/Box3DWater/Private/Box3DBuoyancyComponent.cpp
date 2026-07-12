@@ -94,7 +94,7 @@ double UBox3DBuoyancyComponent::GetWaterSurfaceZ(FVector WorldLocation, float Si
 				FVector OutNormal = FVector::UpVector;
 				const double WaveZ = WavesBase->GetWaveHeightAtPosition(
 					QueryPos, Box3DWaterBodyQueryDepthCm, SimTimeSeconds, OutNormal);
-				return BaseZ + WaveZ;
+				return BaseZ + WaveZ * static_cast<double>(WaterBodyWaveAmplitudeScale);
 			}
 		}
 		// Flat water body (no waves asset): its surface is just the base plane.

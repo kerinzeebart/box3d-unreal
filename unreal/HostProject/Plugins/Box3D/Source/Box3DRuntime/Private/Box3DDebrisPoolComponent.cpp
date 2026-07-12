@@ -474,6 +474,13 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 					const FVector Vel = Chunk.Body->GetLinearVelocity();
 					Force += -Vel * (static_cast<double>(FloatDragPerKg) * static_cast<double>(Mass) * SubmergedFrac);
 					Chunk.Body->AddForce(Force, /*bWake=*/true);
+
+					if (FloatAngularDragPerSecond > 0.0f)
+					{
+						const double Decay = FMath::Exp(-static_cast<double>(FloatAngularDragPerSecond)
+							* static_cast<double>(InSubsystem.GetFixedTimeStep()) * SubmergedFrac);
+						Chunk.Body->SetAngularVelocity(Chunk.Body->GetAngularVelocity() * Decay);
+					}
 				}
 			}
 		}

@@ -1067,7 +1067,7 @@ protected:
 	 *  flooding compartment and blow fractured hull chunks off. BodyLocalPointCm is
 	 *  the impact in body-local cm; runs post-step (event dispatch). */
 	virtual void OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
-		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS) {}
+		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS, AActor* ImpactActor) {}
 
 	/** Spawn one salvage cask at WorldLoc with InitialVelCmS, target-locked to the
 	 *  first ship that is not this one (so a sinking/breached foe's casks feed the

@@ -205,6 +205,10 @@ APharaonShipPawn::APharaonShipPawn()
 	// Wood floats: buoyancy at the ship's own waterline (refreshed in BeginPlay).
 	Debris->bFloatDebris = true;
 	Debris->FloatWaterZ = WaterLevelZ;
+	Debris->FloatBuoyancyFactor = 1.3f;
+	Debris->FloatDragPerKg = 4.0f;
+	Debris->FloatAngularDragPerSecond = 3.0f;
+	Debris->VelocityInheritFraction = 0.18f;
 	// Persistent wreckage: splinters linger 45 s (sim clock) and only shrink in the
 	// last 20% of life, so a floating plank bobs at full size instead of visibly
 	// dwindling. A deterministic float/sink mix (every 4th chunk sinks) reads as a
@@ -227,6 +231,10 @@ APharaonShipPawn::APharaonShipPawn()
 	};
 	HeavyDebris->bFloatDebris = true;
 	HeavyDebris->FloatWaterZ = WaterLevelZ;
+	HeavyDebris->FloatBuoyancyFactor = 1.25f;
+	HeavyDebris->FloatDragPerKg = 4.5f;
+	HeavyDebris->FloatAngularDragPerSecond = 3.5f;
+	HeavyDebris->VelocityInheritFraction = 0.12f;
 	// Big wreckage also lingers 45 s with late fade; barrels/crates all float
 	// (SinkEveryNth = 0), so the heavy pieces bob rather than mix in sinkers.
 	HeavyDebris->LifeSeconds = 45.0f;
@@ -444,6 +452,11 @@ void APharaonShipPawn::ConfigureBuoyancy()
 	// WaterBody mode binds to the level's water actor (exact rendered-wave
 	// match); with none present it falls back to the analytic plane below.
 	Buoyancy->SurfaceMode = WaterSurfaceMode;
+	// The CartoonWaterShader material has independent WPO at roughly an 80 cm
+	// aggregate amplitude, while the showcase WaterBody asset sums to 508.125 cm.
+	// Scale the authoritative query so ships, cannonballs, and debris follow the
+	// visible sea's amplitude without mutating the engine wave generator asset.
+	Buoyancy->WaterBodyWaveAmplitudeScale = 80.0f / 508.125f;
 	Buoyancy->WaterLevelZ = WaterLevelZ;
 	Buoyancy->FluidDensity = FluidDensity;
 	Buoyancy->LinearDragCoefficient = BuoyancyLinearDrag;
@@ -588,6 +601,12 @@ void APharaonShipPawn::BeginPlay()
 
 void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS)
 {
+	// Pooled splinters and heavy wreckage are ABox3DBodyActor instances. They must
+	// not recursively breach a hull after being launched by the original shot.
+	if (OtherActor && OtherActor->IsA<ABox3DBodyActor>())
+	{
+		return;
+	}
 	// The impact in pure UE body-local space (no Box3D conversion crosses here —
 	// see the iron rules). Used for the sail test and the flooding hole.
 	const FVector LocalPoint = GetActorTransform().InverseTransformPosition(ImpactPoint);
@@ -736,7 +755,7 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	// compartment here and blows fractured hull chunks off on the 2nd hit in a
 	// compartment (or immediately on a tier-3). The breach/flood/damage above is the
 	// single "affecting the ship" booking — the hook must NOT re-book any of it.
-	OnHullHitProcessed(ImpactPoint, LocalPoint, ImpactNormal, Tier, ImpactorVelCmS);
+	OnHullHitProcessed(ImpactPoint, LocalPoint, ImpactNormal, Tier, ImpactorVelCmS, OtherActor);
 }
 
 UBox3DWorldSubsystem* APharaonShipPawn::GetSubsystem() const

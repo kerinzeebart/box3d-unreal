@@ -176,6 +176,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
 	float FloatDragPerKg = 0.8f;
 
+	/** Per-second angular-velocity damping while submerged. This removes the
+	 *  impact spin quickly enough for planks to settle into a readable float pose. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
+	float FloatAngularDragPerSecond = 0.0f;
+
 	/** Deterministic float/sink mix by chunk index. 0 (default) = every chunk floats.
 	 *  When >0, chunk indices where (i % SinkEveryNth == SinkEveryNth-1) get NO float
 	 *  force and sink instead (e.g. SinkEveryNth=4 sinks every 4th chunk: indices 3,

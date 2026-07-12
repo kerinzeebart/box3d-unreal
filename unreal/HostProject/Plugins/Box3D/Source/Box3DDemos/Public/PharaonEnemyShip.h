@@ -124,7 +124,7 @@ protected:
 	 *  (K = 2/3/4 by tier), ONCE per compartment. Breach/flood/damage were already
 	 *  booked by the base HandleHullHit — this hook does NOT re-book them. */
 	virtual void OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
-		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS) override;
+		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS, AActor* ImpactActor) override;
 
 private:
 	/** Set SailSetting / RudderInput to chase WaypointWorld (no-op when the AI has

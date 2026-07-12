@@ -143,10 +143,16 @@ bool FPharaonEnemySinksTest::RunTest(const FString& Parameters)
 		}
 
 		// Time-compress the sink: huge breach holes + no pump (see file header).
-		Enemy->BreachAreaSmallCm2 = 3.0e5f;
-		Enemy->BreachAreaMediumCm2 = 3.0e5f;
-		Enemy->BreachAreaLargeCm2 = 3.0e5f;
+		Enemy->BreachAreaSmallCm2 = 3.0e6f;
+		Enemy->BreachAreaMediumCm2 = 3.0e6f;
+		Enemy->BreachAreaLargeCm2 = 3.0e6f;
 		Enemy->Flooding->PumpRateLitersPerS = 0.0f;
+		Enemy->Flooding->CompartmentGrid = FIntPoint(1, 1);
+		// This test is about cannon flooding, not secondary wreckage contacts. Carry
+		// enough rounds to keep firing after debris is correctly excluded from the
+		// structural-damage pipeline.
+		Gunner->Resources->AmmoCapacity = 120;
+		Gunner->Resources->SetAmmo(120);
 
 		// Watch the enemy's sinking-state delegate (dynamic delegates need a UObject).
 		UPharaonSinkListener* Sink = NewObject<UPharaonSinkListener>();
