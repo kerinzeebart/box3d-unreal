@@ -21,6 +21,11 @@ public class Box3DDemos : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"UMG",
+			// SlateCore for the programmatic combat HUD's style plumbing
+			// (FCoreStyle default fonts, FSlateBrush::SetResourceObject,
+			// FProgressBarStyle) — added when the HUD link demanded these symbols.
+			"Slate",
+			"SlateCore",
 			"Box3DRuntime",
 			"Box3DWater",
 			"EnhancedInput",

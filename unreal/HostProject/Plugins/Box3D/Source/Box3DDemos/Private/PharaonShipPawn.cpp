@@ -2,6 +2,7 @@
 
 #include "PharaonShipPawn.h"
 #include "PharaonCannonball.h"
+#include "PharaonImpactGlow.h"
 #include "PharaonLog.h"
 #include "PharaonMeshFit.h"
 #include "PharaonResourceComponent.h"
@@ -555,6 +556,12 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 
 	++HullBreachCount;
 	OnHullBreached.Broadcast(ImpactPoint, Tier, bBelowWaterline);
+
+	// Cosmetic world-anchored impact glow at the hit point (own + enemy hulls both
+	// route here). Pack-gated: absent the UIMaterialLab pack (CI) the spawn helper
+	// is a no-op, so nothing is created and the sim is untouched. NoCollision,
+	// engine-time fade — never interacts with the fixed-step physics.
+	SpawnImpactGlow(ImpactPoint, Tier);
 
 	UE_LOG(LogPharaon, Warning,
 		TEXT("MONTE CRISTO HOLED - TIER %d BREACH (%.0f cm2) AT %s, CLOSING %.0f cm/s, %s WATERLINE"),
@@ -1234,10 +1241,57 @@ void APharaonShipPawn::FractureShipPart(int32 PartIndex, const FVector& ImpulseD
 	PartFractured[PartIndex] = true;
 	FracturedPartActors[PartIndex] = Part;
 
+	// Cosmetic hook: tell listeners (HUD event feed) which part just went.
+	OnPartFractured.Broadcast(GetPartDisplayName(PartIndex));
+
 	UE_LOG(LogPharaon, Warning,
 		TEXT("MONTE CRISTO FRACTURE - PART %d DETACHED (%s), %d/%d PARTS GONE"),
 		PartIndex, bWood ? TEXT("WOOD/FLOATS") : TEXT("IRON/SINKS"),
 		GetFracturedPartCount(), int32(NumShipParts));
+}
+
+FName APharaonShipPawn::GetPartDisplayName(int32 PartIndex)
+{
+	// Fixed fracture table order (see FracturePerDamageFrac docs / NumShipParts).
+	switch (PartIndex)
+	{
+	case 0: return FName(TEXT("Fore Mast"));
+	case 1: return FName(TEXT("Mizzen Mast"));
+	case 2: return FName(TEXT("Main Mast"));
+	case 3: return FName(TEXT("Wheel"));
+	case 4: return FName(TEXT("Anchor"));
+	default: return FName(*FString::Printf(TEXT("Part %d"), PartIndex));
+	}
+}
+
+void APharaonShipPawn::SpawnImpactGlow(const FVector& WorldPoint, int32 Tier)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// Pack-gated cosmetic spawn: returns null (no actor created) wherever the
+	// UIMaterialLab pack is absent, so CI/headless runs never make a glow.
+	APharaonImpactGlow* Glow = APharaonImpactGlow::SpawnAtImpact(World, WorldPoint, Tier);
+	if (!Glow)
+	{
+		return;
+	}
+
+	// Cap the live count: drop stale entries, then destroy the oldest survivors
+	// until we are back under the cap (the just-spawned glow stays).
+	LiveGlows.RemoveAll([](const TWeakObjectPtr<APharaonImpactGlow>& G) { return !G.IsValid(); });
+	LiveGlows.Add(Glow);
+	while (LiveGlows.Num() > MaxLiveGlows)
+	{
+		if (APharaonImpactGlow* Oldest = LiveGlows[0].Get())
+		{
+			Oldest->Destroy();
+		}
+		LiveGlows.RemoveAt(0);
+	}
 }
 
 int32 APharaonShipPawn::SpawnDeckCargo(int32 Count)

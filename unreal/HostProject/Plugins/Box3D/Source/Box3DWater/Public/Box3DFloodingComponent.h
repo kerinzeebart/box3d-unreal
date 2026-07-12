@@ -107,6 +107,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Box3D|Flooding")
 	float GetTotalFloodedLiters() const;
 
+	/** Total flood capacity across every compartment, in liters (the hull's full
+	 *  interior volume). Read-only; 0 until the component initialises on its first
+	 *  pre-step with a valid body. HALF this is the sinking threshold that trips
+	 *  OnSinkingStateChanged, so a HUD flood gauge scales its fill against it. */
+	UFUNCTION(BlueprintCallable, Category = "Box3D|Flooding")
+	float GetTotalCapacityLiters() const;
+
 	// --- Editor visualization read access ------------------------------------
 	// Read-only const accessors consumed by the Box3DEditor component visualizer
 	// (FBox3DFloodingVisualizer) to draw compartments, breaches and the water

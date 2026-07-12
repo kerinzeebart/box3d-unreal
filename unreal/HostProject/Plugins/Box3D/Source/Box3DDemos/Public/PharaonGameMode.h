@@ -10,6 +10,7 @@ class APharaonShipPawn;
 class APharaonAttackBoat;
 class APharaonEnemyShip;
 class UCameraShakeBase;
+class UPharaonCombatHUDWidget;
 
 /** Mission phases of the Operation Pharaon defense loop. */
 UENUM(BlueprintType)
@@ -157,9 +158,24 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Mission")
 	int32 GetLiveHostileCount() const;
 
+	/** The combat HUD widget created for the local player, if any. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|HUD")
+	UPharaonCombatHUDWidget* GetCombatHUD() const { return CombatHUD; }
+
+	/** Widget class instantiated as the combat HUD. Defaults to the C++
+	 *  UPharaonCombatHUDWidget; a designer may swap a Blueprint subclass in the CDO. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|HUD")
+	TSubclassOf<UPharaonCombatHUDWidget> CombatHUDClass;
+
 private:
 	void EnterState(EPharaonMissionState NewState);
 	void SpawnWave(int32 WaveNumber);
+
+	/** Create the combat HUD for the local player controller and bind the own-ship
+	 *  event feed. No-op with no local player controller (headless tests / a
+	 *  runtime-director spawn with no possessed player) — construction needs a
+	 *  viewport owner, so nothing is created there. */
+	void CreateCombatHUD();
 	int32 CountOverboardCargo() const;
 	bool CheckLoseConditions(float DeltaSeconds);
 
@@ -172,6 +188,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<APharaonShipPawn> Ship;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPharaonCombatHUDWidget> CombatHUD;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<APharaonAttackBoat>> ActiveBoats;

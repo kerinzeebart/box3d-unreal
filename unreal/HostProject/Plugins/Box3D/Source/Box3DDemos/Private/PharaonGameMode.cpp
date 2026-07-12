@@ -1,6 +1,7 @@
 // Copyright 2026 kerinzeebart. All Rights Reserved.
 
 #include "PharaonGameMode.h"
+#include "PharaonCombatHUDWidget.h"
 #include "PharaonLog.h"
 #include "PharaonAttackBoat.h"
 #include "PharaonEnemyShip.h"
@@ -11,6 +12,7 @@
 #include "Box3DBodyComponent.h"
 #include "Box3DFloodingComponent.h"
 
+#include "Blueprint/UserWidget.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
@@ -31,6 +33,10 @@ APharaonGameMode::APharaonGameMode()
 	// Combat-juice shakes default to the C++ shakes; artists swap them in the CDO.
 	BreachShakeClass = UPharaonBreachShake::StaticClass();
 	FloodSwayShakeClass = UPharaonFloodSwayShake::StaticClass();
+
+	// Combat HUD defaults to the programmatic C++ widget; a Blueprint subclass can
+	// override in the CDO. Created for the local player when a mission arms.
+	CombatHUDClass = UPharaonCombatHUDWidget::StaticClass();
 }
 
 void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
@@ -53,11 +59,49 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 	}
 	bMissionActive = true;
 
+	// Bring up the player's combat HUD (no-op headless / with no local player).
+	CreateCombatHUD();
+
 	UE_LOG(LogPharaon, Log,
 		TEXT("MONTE CRISTO SYSTEM DIAGNOSTICS - MISSION ARMED: DEFEND FOR %d WAVES, %d CRATES ON DECK, HULL %.0f%%"),
 		TargetWaves, InitialCargoCount, Ship ? Ship->GetHullIntegrityPercent() : 0.0f);
 
 	EnterState(EPharaonMissionState::Patrol);
+}
+
+void APharaonGameMode::CreateCombatHUD()
+{
+	if (CombatHUD)
+	{
+		return; // already up
+	}
+	UWorld* World = GetWorld();
+	if (!World || !Ship || !CombatHUDClass)
+	{
+		return;
+	}
+	// Headless-test trap: widget construction needs a viewport owner. Only build for
+	// a real LOCAL player controller; a runtime-director spawn with no possessed
+	// player (automation) has none, so this is a clean no-op there.
+	APlayerController* PC = World->GetFirstPlayerController();
+	if (!PC || !PC->IsLocalController())
+	{
+		return;
+	}
+
+	CombatHUD = CreateWidget<UPharaonCombatHUDWidget>(PC, CombatHUDClass);
+	if (!CombatHUD)
+	{
+		return;
+	}
+	CombatHUD->SetTrackedShip(Ship);
+
+	// Own-ship event feed: breaches + part fractures.
+	Ship->OnHullBreached.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleOwnHullBreached);
+	Ship->OnPartFractured.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleOwnPartFractured);
+
+	CombatHUD->AddToViewport();
+	UE_LOG(LogPharaon, Log, TEXT("MONTE CRISTO: COMBAT HUD ONLINE"));
 }
 
 void APharaonGameMode::Tick(float DeltaSeconds)
@@ -252,6 +296,16 @@ void APharaonGameMode::RegisterEnemyShip(APharaonEnemyShip* Enemy)
 	}
 	// The enemy's flooding crosses 0.5 capacity => she is going down => kill shot.
 	Enemy->Flooding->OnSinkingStateChanged.AddUniqueDynamic(this, &APharaonGameMode::HandleEnemySinking);
+
+	// Feed the HUD event log with this hostile's breaches, part losses and sinking
+	// (when the HUD exists — headless/no-player runs skip it cleanly).
+	if (CombatHUD)
+	{
+		Enemy->OnHullBreached.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleEnemyHullBreached);
+		Enemy->OnPartFractured.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleEnemyPartFractured);
+		Enemy->Flooding->OnSinkingStateChanged.AddUniqueDynamic(CombatHUD, &UPharaonCombatHUDWidget::HandleEnemySinking);
+	}
+
 	UE_LOG(LogPharaon, Log, TEXT("MONTE CRISTO FIRE CONTROL: HOSTILE MAN-O-WAR MARKED FOR THE KILL-SHOT DIRECTOR"));
 }
 

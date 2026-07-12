@@ -469,3 +469,11 @@ float UBox3DFloodingComponent::GetTotalFloodedLiters() const
 	}
 	return float(SumCm3 / 1000.0); // 1 liter = 1000 cm^3
 }
+
+float UBox3DFloodingComponent::GetTotalCapacityLiters() const
+{
+	// Per-compartment capacity times the compartment count = full hull interior
+	// volume. Zero until EnsureInitialized has derived the hull bounds.
+	const double TotalCm3 = CompartmentCapacityCm3 * double(NumCompartments());
+	return float(TotalCm3 / 1000.0); // 1 liter = 1000 cm^3
+}

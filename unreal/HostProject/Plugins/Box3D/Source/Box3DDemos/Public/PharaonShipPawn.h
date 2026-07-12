@@ -17,6 +17,7 @@ class UBox3DFloodingComponent;
 class UBox3DDebrisPoolComponent;
 class ABox3DBodyActor;
 class APharaonCannonball;
+class APharaonImpactGlow;
 class UPharaonResourceComponent;
 class UInputMappingContext;
 class UInputAction;
@@ -28,6 +29,11 @@ struct FInputActionValue;
  *  (so it actually takes on water). The designer's hook for Niagara splinters,
  *  hull decals and impact audio. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FPharaonHullBreachedSignature, FVector, WorldPoint, int32, Tier, bool, bBelowWaterline);
+
+/** Fired when a cosmetic ship part (mast/wheel/anchor) fractures off and detaches
+ *  as a live Box3D body. PartName is the human-readable part label (e.g. "Main
+ *  Mast", "Anchor") for a HUD event feed / kill log. Cosmetic hook only. */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPharaonPartFracturedSignature, FName, PartName);
 
 /**
  * "Operation Pharaon" player-sailable galleon — a Box3D-driven ship whose motion
@@ -822,6 +828,16 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Pharaon|Damage")
 	FPharaonHullBreachedSignature OnHullBreached;
 
+	/** Fired whenever a ship part detaches via FractureShipPart (cosmetic hook, e.g.
+	 *  a HUD "LOST: Main Mast" line). Broadcasts the part's display name. */
+	UPROPERTY(BlueprintAssignable, Category = "Pharaon|Fracture")
+	FPharaonPartFracturedSignature OnPartFractured;
+
+	/** Human-readable label for a fracturable part index (0 fore mast, 1 mizzen
+	 *  mast, 2 main mast, 3 wheel, 4 anchor). "Part N" for anything out of range. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
+	static FName GetPartDisplayName(int32 PartIndex);
+
 	/** Book damage from an absorbed impulse magnitude (kg*cm/s). Thematic log. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Damage")
 	void ApplyHullDamage(float ReceivedImpulseMagnitude);
@@ -940,6 +956,17 @@ private:
 	 *  destroys an actor. */
 	UFUNCTION()
 	void HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FVector ImpactNormal, float ApproachSpeedCmS);
+
+	/** Spawn a cosmetic APharaonImpactGlow at WorldPoint sized by breach tier, and
+	 *  keep at most MaxLiveGlows alive (oldest destroyed first). Pack-gated: a no-op
+	 *  wherever the UIMaterialLab pack is absent, so it never spawns in CI. */
+	void SpawnImpactGlow(const FVector& WorldPoint, int32 Tier);
+
+	/** Live impact glows spawned by this hull, tracked so the count stays capped. */
+	TArray<TWeakObjectPtr<APharaonImpactGlow>> LiveGlows;
+
+	/** Cap on simultaneously-live impact glows (keeps the screen clean). */
+	static constexpr int32 MaxLiveGlows = 8;
 
 	// Enhanced Input callbacks.
 	void OnSheet(const FInputActionValue& Value);
