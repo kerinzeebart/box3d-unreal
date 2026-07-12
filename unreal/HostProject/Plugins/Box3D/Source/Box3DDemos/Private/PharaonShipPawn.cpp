@@ -26,6 +26,8 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/PackageName.h"
 #include "UObject/ConstructorHelpers.h"
 
 #include "EnhancedInputComponent.h"
@@ -112,6 +114,22 @@ APharaonShipPawn::APharaonShipPawn()
 	HullMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	HullMesh->SetGenerateOverlapEvents(false);
 	HullMesh->SetVisibility(false);
+
+	// WaterBodyCustom does not subtract AWaterBodyExclusionVolume brushes from its
+	// render mesh. A thin opaque deck insert gives the translucent water a local
+	// scene-depth occluder and fills the source ship mesh's otherwise open interior.
+	// Because this is a component it follows both player and enemy Box3D hulls.
+	WaterExclusionMask = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WaterExclusionMask"));
+	WaterExclusionMask->SetupAttachment(Body);
+	WaterExclusionMask->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	WaterExclusionMask->SetGenerateOverlapEvents(false);
+	WaterExclusionMask->SetCastShadow(false);
+	WaterExclusionMask->SetRenderInMainPass(true);
+	WaterExclusionMask->SetRenderInDepthPass(true);
+	if (Cube)
+	{
+		WaterExclusionMask->SetStaticMesh(Cube);
+	}
 
 	// --- Cosmetic ship parts. Attached to Body (masts/wheel/anchor) or to their
 	//     mast/anchor (sails/holder). Pack-safe: no default mesh, hidden until
@@ -220,6 +238,8 @@ APharaonShipPawn::APharaonShipPawn()
 		TEXT("/Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00.SM_ShipMainBody_00")));
 	CannonMeshOverride = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
 		TEXT("/Game/Artillery/StaticMesh/Cannon/SM_MERGED_StaticMeshActor_UAID_18C04D9CA3AE0CCB01_2097149640.SM_MERGED_StaticMeshActor_UAID_18C04D9CA3AE0CCB01_2097149640")));
+	WaterExclusionMaterialOverride = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(
+		TEXT("/Game/PharaonAssets/Materials/Instances/MI_Plankwood.MI_Plankwood")));
 
 	// --- Chase camera (NOT physics). Absolute rotation; Tick tracks heading
 	//     only so it ignores heel/pitch. ---
@@ -307,6 +327,11 @@ void APharaonShipPawn::ApplyHullDimensions()
 		Helipad->Friction = HelipadFriction;
 		Helipad->bContactEvents = true;
 		Helipad->SetRelativeLocation(HelipadCenter);
+	}
+	if (WaterExclusionMask)
+	{
+		WaterExclusionMask->SetRelativeLocation(WaterExclusionCenter);
+		WaterExclusionMask->SetRelativeScale3D(WaterExclusionHalfExtent * 2.0 / 100.0);
 	}
 
 	// Sail proxies: thin near-massless boxes at each sail's cloth, opted into hit +
@@ -453,6 +478,18 @@ void APharaonShipPawn::BeginPlay()
 	ApplyHullDimensions();
 	ApplyShipParts();
 	ConfigureBuoyancy();
+
+	if (WaterExclusionMask && !WaterExclusionMaterialOverride.IsNull())
+	{
+		const FString Pkg = WaterExclusionMaterialOverride.ToSoftObjectPath().GetLongPackageName();
+		if (!Pkg.IsEmpty() && FPackageName::DoesPackageExist(Pkg))
+		{
+			if (UMaterialInterface* DeckMaterial = WaterExclusionMaterialOverride.LoadSynchronous())
+			{
+				WaterExclusionMask->SetMaterial(0, DeckMaterial);
+			}
+		}
+	}
 
 	// Pin flooding to the ACTUAL hull (keel + castles + helipad) so the new above-deck
 	// sail collision proxies don't inflate the flooded volume/capacity — the flood

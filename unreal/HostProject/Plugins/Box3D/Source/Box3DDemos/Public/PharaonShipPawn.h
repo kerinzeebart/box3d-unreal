@@ -22,6 +22,7 @@ class APharaonDamageNumber;
 class APharaonSalvage;
 class UPharaonResourceComponent;
 class UInputMappingContext;
+class UMaterialInterface;
 class UInputAction;
 struct FInputActionValue;
 
@@ -188,6 +189,25 @@ public:
 	 *  the mesh->body orientation (MeshRelativeRotation / MeshRelativeLocation). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UStaticMeshComponent> HullMesh;
+
+	/** Ship-local opaque deck insert that prevents translucent custom-water meshes
+	 *  from drawing through the open hull. It moves with the Box3D hull and is
+	 *  shared by player and enemy ships. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Water")
+	TObjectPtr<UStaticMeshComponent> WaterExclusionMask;
+
+	/** Body-local half extent of the water exclusion deck insert. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Water")
+	FVector WaterExclusionHalfExtent = FVector(1500.0, 600.0, 8.0);
+
+	/** Body-local centre of the water exclusion proxy. Its top should remain just
+	 *  above the largest rendered wave while staying inside the hull sides. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Water")
+	FVector WaterExclusionCenter = FVector(0.0, 0.0, 220.0);
+
+	/** Showcase deck material; package-safe and optional for HostProject/CI. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Water")
+	TSoftObjectPtr<UMaterialInterface> WaterExclusionMaterialOverride;
 
 	// --- Cosmetic ship parts (masts, sails, wheel, anchor). Attached to Body in
 	//     BODY space (X-forward); pack-safe (hidden when the art pack is absent,

@@ -11,6 +11,8 @@
 #include "Components/StaticMeshComponent.h"
 #include "EngineUtils.h"
 #include "GeometryCollection/GeometryCollectionComponent.h"
+#include "GeometryCollection/GeometryCollection.h"
+#include "GeometryCollection/GeometryCollectionAlgo.h"
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
@@ -239,20 +241,31 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 	{
 		TArray<FTransform> Local = HullGCComp->GetLocalRestTransforms();
 		const FTransform CompXf = HullGCComp->GetComponentTransform();
+		const TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> Collection =
+			HullGCComp->GetRestCollection()->GetGeometryCollection();
 
 		TArray<int32> Candidates;
 		Candidates.Reserve(Local.Num());
 		for (int32 i = 0; i < Local.Num(); ++i)
 		{
-			if (!HiddenChunks.Contains(i))
+			// Cluster/root transforms do not own render geometry. Selecting them was
+			// the live defect: the bookkeeping advanced and debris spawned, but the
+			// visible hull often remained unchanged.
+			if (!HiddenChunks.Contains(i) && Collection && Collection->IsGeometry(i))
 			{
 				Candidates.Add(i);
 			}
 		}
-		Candidates.Sort([&Local, &CompXf, &WorldImpact](int32 A, int32 B)
+		auto WorldCentroid = [&Collection, &CompXf](int32 Index)
 		{
-			const double DA = FVector::DistSquared(CompXf.TransformPosition(Local[A].GetLocation()), WorldImpact);
-			const double DB = FVector::DistSquared(CompXf.TransformPosition(Local[B].GetLocation()), WorldImpact);
+			const FTransform PieceInComponent = GeometryCollectionAlgo::GlobalMatrix(
+				Collection->Transform, Collection->Parent, Index);
+			return CompXf.TransformPosition(PieceInComponent.GetLocation());
+		};
+		Candidates.Sort([&WorldCentroid, &WorldImpact](int32 A, int32 B)
+		{
+			const double DA = FVector::DistSquared(WorldCentroid(A), WorldImpact);
+			const double DB = FVector::DistSquared(WorldCentroid(B), WorldImpact);
 			return DA < DB;
 		});
 
@@ -260,7 +273,7 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 		for (int32 n = 0; n < Take; ++n)
 		{
 			const int32 Idx = Candidates[n];
-			BurstCentroids.Add(CompXf.TransformPosition(Local[Idx].GetLocation()));
+			BurstCentroids.Add(WorldCentroid(Idx));
 			Local[Idx].SetScale3D(FVector(KINDA_SMALL_NUMBER)); // collapse => hidden piece
 			HiddenChunks.Add(Idx);
 		}

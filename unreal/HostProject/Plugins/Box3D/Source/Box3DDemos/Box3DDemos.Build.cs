@@ -36,7 +36,10 @@ public class Box3DDemos : ModuleRules
 			// GeometryCollectionEngine (verified: UE 5.8 module .Build.cs); it
 			// transitively brings Chaos + FieldSystemEngine. Soft + pack-gated,
 			// so CI/HostProject never loads a GC.
-			"GeometryCollectionEngine"
+			"GeometryCollectionEngine",
+			// Direct use of GeometryCollectionAlgo::GlobalMatrix when selecting
+			// renderable fracture leaves requires the owning Chaos module at link.
+			"Chaos"
 		});
 	}
 }
