@@ -23,7 +23,9 @@
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
 #include "Box3DBodyTypes.h"
+#include "Box3DBuoyancyComponent.h"
 #include "Box3DDebrisPoolComponent.h"
+#include "Box3DGerstnerWave.h"
 #include "Box3DWorldSubsystem.h"
 
 #include "Engine/Engine.h"
@@ -299,6 +301,54 @@ bool FPharaonSalvageTest::RunTest(const FString& Parameters)
 		bOk &= TestTrue(
 			FString::Printf(TEXT("Carpenter patched the hull (%.0f -> %.0f)"), DamageBefore, Ship->GetHullDamage()),
 			FMath::IsNearlyEqual(Ship->GetHullDamage(), FMath::Max(0.0f, DamageBefore - RepairValue), 1.0f));
+	}
+	TearDownCannonWorld(World);
+	return bOk;
+}
+
+// A pickup is small enough that off-centre point drag can over-correct yaw in a
+// single fixed step. Its angular speed must settle monotonically instead of
+// alternating left/right while it bobs on a steep wave.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonSalvageYawStabilityTest, "Box3D.Pharaon.SalvageYawSettlesWithoutShaking", PharaonCannonTestFlags)
+bool FPharaonSalvageYawStabilityTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeCannonPlayWorld(TEXT("PharaonSalvageYawStability"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownCannonWorld(World); return false; }
+
+		const FTransform Xf(FQuat::Identity, FVector::ZeroVector);
+		APharaonSalvage* Cask = World->SpawnActorDeferred<APharaonSalvage>(APharaonSalvage::StaticClass(), Xf);
+		if (!TestNotNull(TEXT("Cask"), Cask)) { TearDownCannonWorld(World); return false; }
+		Cask->WaterLevelZ = 0.0f;
+		Cask->FinishSpawning(Xf);
+		Cask->Buoyancy->SurfaceMode = EBox3DWaterSurfaceMode::AnalyticWaves;
+		FBox3DGerstnerWave Wave;
+		Wave.Amplitude = 50.0f;
+		Wave.Wavelength = 200.0f;
+		Wave.DirectionDegrees = 0.0f;
+		Wave.Steepness = 0.5f;
+		Cask->Buoyancy->Waves = { Wave };
+
+		Sub->Tick(DT); // create the body and resolve buoyancy samples
+		Cask->Body->SetAngularVelocity(FVector(0.0, 0.0, 1.0));
+		int32 DirectionReversals = 0;
+		float PreviousYawRate = 1.0f;
+		for (int32 Step = 0; Step < 180; ++Step)
+		{
+			Sub->Tick(DT);
+			const float YawRate = Cask->Body->GetAngularVelocity().Z;
+			if (FMath::Abs(PreviousYawRate) > 0.01f && FMath::Abs(YawRate) > 0.01f
+				&& FMath::Sign(PreviousYawRate) != FMath::Sign(YawRate))
+			{
+				++DirectionReversals;
+			}
+			PreviousYawRate = YawRate;
+		}
+
+		bOk &= TestEqual(TEXT("Floating pickup yaw never reverses while damping"), DirectionReversals, 0);
+		bOk &= TestTrue(TEXT("Floating pickup yaw settles"), FMath::Abs(PreviousYawRate) < 0.05f);
 	}
 	TearDownCannonWorld(World);
 	return bOk;

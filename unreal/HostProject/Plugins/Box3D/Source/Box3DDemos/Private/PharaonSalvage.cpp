@@ -82,7 +82,12 @@ void APharaonSalvage::ConfigureBuoyancy()
 	Buoyancy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody;
 	Buoyancy->WaterLevelZ = WaterLevelZ;
 	Buoyancy->FluidDensity = FluidDensity;
-	Buoyancy->AutoSampleGrid = FIntPoint(2, 2);
+	// A cask/pickup is axisymmetric and does not need hull-style pontoons. Four
+	// off-centre samples make their point-drag torque fight the explicit angular
+	// drag on this small-inertia body, which can reverse yaw every fixed step and
+	// look like left/right shaking. A centred sample preserves bobbing and linear
+	// water drag; AngularDragCoefficient still settles all rotation smoothly.
+	Buoyancy->AutoSampleGrid = FIntPoint(1, 1);
 	Buoyancy->LinearDragCoefficient = 2000.0f;
 	Buoyancy->AngularDragCoefficient = 800.0f;
 }
