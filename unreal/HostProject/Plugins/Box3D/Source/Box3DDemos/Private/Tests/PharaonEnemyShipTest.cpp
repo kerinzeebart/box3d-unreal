@@ -26,6 +26,7 @@
 #include "PharaonBreachListener.h"
 #include "PharaonCannonball.h"
 #include "PharaonEnemyShip.h"
+#include "PharaonHullFragmentPoolComponent.h"
 #include "PharaonResourceComponent.h"
 #include "PharaonSalvage.h"
 #include "PharaonShipPawn.h"
@@ -146,6 +147,34 @@ bool FPharaonHullLeafSelectionTest::RunTest(const FString& Parameters)
 	bOk &= TestFalse(TEXT("Tiny leaf rejected"), Selected.Contains(2));
 	bOk &= TestFalse(TEXT("Hidden leaf rejected"), Selected.Contains(1));
 	bOk &= TestFalse(TEXT("Area-budget overflow rejected"), Selected.Contains(8));
+	return bOk;
+}
+
+// Source GC visibility is conditional on physical-fragment activation. A pool
+// that has no rest collection/slots must fail cleanly and leave its active count
+// at zero; ReleaseHullChunksNear uses this return value as the hide/no-hide gate.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonHullFragmentActivationAtomicTest, "Box3D.Pharaon.HullFragmentActivationAtomic", PharaonEnemyTestFlags)
+bool FPharaonHullFragmentActivationAtomicTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonFragmentAtomic"));
+	bool bOk = true;
+	{
+		AActor* Owner = World->SpawnActor<AActor>();
+		UPharaonHullFragmentPoolComponent* Pool = NewObject<UPharaonHullFragmentPoolComponent>(Owner);
+		Owner->AddInstanceComponent(Pool);
+		Pool->RegisterComponent();
+
+		FPharaonHullFragmentActivation Activation;
+		Activation.TransformIndex = 7;
+		Activation.WorldCentroid = FVector(0.0, 0.0, 500.0);
+		Activation.WorldSizeCm = FVector(120.0, 40.0, 20.0);
+		Activation.SourceComponentTransform = FTransform::Identity;
+		Activation.InitialLinearVelocityCmS = FVector(300.0, 0.0, 100.0);
+
+		bOk &= TestFalse(TEXT("Uninitialized pool rejects activation"), Pool->ActivateFragment(Activation));
+		bOk &= TestEqual(TEXT("Failed activation creates no active fragment"), Pool->GetActiveFragmentCount(), 0);
+	}
+	TearDownEnemyWorld(World);
 	return bOk;
 }
 

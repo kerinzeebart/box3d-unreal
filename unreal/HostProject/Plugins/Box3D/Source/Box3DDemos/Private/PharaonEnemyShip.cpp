@@ -3,6 +3,7 @@
 #include "PharaonEnemyShip.h"
 #include "PharaonCannonball.h"
 #include "PharaonLog.h"
+#include "PharaonHullFragmentPoolComponent.h"
 #include "PharaonSalvage.h"
 
 #include "Box3DBodyComponent.h"
@@ -31,6 +32,8 @@ APharaonEnemyShip::APharaonEnemyShip()
 	// HullMesh path (ApplyFracturedHullGC bails), so all existing tests stay green.
 	FracturedHullGC = TSoftObjectPtr<UGeometryCollection>(FSoftObjectPath(
 		TEXT("/Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00_SM_ShipMainBody_00/GC_SM_ShipMainBody_00_Fractured.GC_SM_ShipMainBody_00_Fractured")));
+
+	HullFragmentPool = CreateDefaultSubobject<UPharaonHullFragmentPoolComponent>(TEXT("HullFragmentPool"));
 }
 
 void APharaonEnemyShip::BeginPlay()
@@ -230,6 +233,11 @@ void APharaonEnemyShip::ApplyFracturedHullGC()
 	// Same art-frame gymnastics as HullMesh (Y-along-length -> X-forward body).
 	HullGCComp->SetRelativeLocationAndRotation(MeshRelativeLocation, MeshRelativeRotation);
 	HullGCComp->RegisterComponent();
+	if (HullFragmentPool)
+	{
+		HullFragmentPool->WaterLevelZ = WaterLevelZ;
+		HullFragmentPool->InitializePool(GC);
+	}
 
 	// The GC now IS the hull visual: hide the static hull mesh.
 	if (HullMesh)
@@ -334,6 +342,8 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 		const TArray<int32> Selected = SelectHullLeafCandidates(
 			Candidates, WorldImpact, K, MinHullChunkDimensionCm,
 			MaxHullChunkDimensionCm, MaxHullChunkAreaPerHitCm2);
+		const FVector ShipVelocity = (Body && Body->HasValidBody())
+			? Body->GetLinearVelocity() : FVector::ZeroVector;
 		for (const int32 Idx : Selected)
 		{
 			const FPharaonHullLeafCandidate* Candidate = Candidates.FindByPredicate(
@@ -342,6 +352,20 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 			{
 				continue;
 			}
+			FPharaonHullFragmentActivation Activation;
+			Activation.TransformIndex = Idx;
+			Activation.WorldCentroid = Candidate->WorldCentroid;
+			Activation.WorldSizeCm = Candidate->SizeCm;
+			Activation.SourceComponentTransform = CompXf;
+			Activation.InitialLinearVelocityCmS = ShipVelocity
+				+ ImpactorVelCmS * 0.18 + FVector(0.0, 0.0, 220.0);
+			if (!HullFragmentPool || !HullFragmentPool->ActivateFragment(Activation))
+			{
+				UE_LOG(LogPharaon, Warning,
+					TEXT("ENEMY HULL LEAF KEPT VISIBLE index=%d: no physical fragment slot"), Idx);
+				continue;
+			}
+
 			BurstCentroids.Add(Candidate->WorldCentroid);
 			Local[Idx].SetScale3D(FVector(KINDA_SMALL_NUMBER)); // collapse => hidden piece
 			HiddenChunks.Add(Idx);

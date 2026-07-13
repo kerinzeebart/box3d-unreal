@@ -8,6 +8,7 @@
 
 class UGeometryCollection;
 class UGeometryCollectionComponent;
+class UPharaonHullFragmentPoolComponent;
 
 /** Pure selection input for one renderable Geometry Collection leaf. Bounds are
  *  expressed in world centimetres so the selector is independent of GC scale. */
@@ -147,6 +148,11 @@ public:
 	/** Maximum sum of each selected leaf's largest face area per hit (cm^2). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture|Selection", meta = (ClampMin = "1"))
 	float MaxHullChunkAreaPerHitCm2 = 300000.0f;
+
+	/** Exact-leaf Box3D fragment pool. The source GC is hidden only when this pool
+	 *  successfully activates the corresponding leaf visual. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture")
+	TObjectPtr<UPharaonHullFragmentPoolComponent> HullFragmentPool;
 
 protected:
 	virtual void BeginPlay() override;
