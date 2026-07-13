@@ -324,7 +324,9 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact,
 	// hide flag exists, so a hidden piece is collapsed to a point (the same trick the
 	// editor Fracture "Hide" attribute applies by zeroing the transform matrix).
 	int32 ExactLeavesReleased = 0;
-	if (HullGCComp && HullGCComp->GetRestCollection())
+	const int32 AvailableExactSlots = HullFragmentPool
+		? HullFragmentPool->GetAvailableFragmentSlots() : 0;
+	if (AvailableExactSlots > 0 && HullGCComp && HullGCComp->GetRestCollection())
 	{
 		TArray<FTransform> Local = HullGCComp->GetLocalRestTransforms();
 		const FTransform CompXf = HullGCComp->GetComponentTransform();
@@ -351,7 +353,7 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact,
 			}
 		}
 		const TArray<int32> Selected = SelectHullLeafCandidates(
-			Candidates, WorldImpact, K, MinHullChunkDimensionCm,
+			Candidates, WorldImpact, FMath::Min(K, AvailableExactSlots), MinHullChunkDimensionCm,
 			MaxHullChunkDimensionCm, MaxHullChunkAreaPerHitCm2);
 		const FVector ShipVelocity = (Body && Body->HasValidBody())
 			? Body->GetLinearVelocity() : FVector::ZeroVector;

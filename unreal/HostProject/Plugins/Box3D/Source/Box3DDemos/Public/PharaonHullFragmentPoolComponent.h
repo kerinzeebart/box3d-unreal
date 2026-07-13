@@ -52,6 +52,10 @@ public:
 	bool ActivateFragment(const FPharaonHullFragmentActivation& Activation);
 
 	int32 GetActiveFragmentCount() const;
+	int32 GetAvailableFragmentSlots() const
+	{
+		return FMath::Max(0, ActiveSlots.Num() - GetActiveFragmentCount());
+	}
 
 	/** Deterministic displacement remaining after a fragment first enters water. */
 	static float EvaluateWaterloggedBuoyancyScale(
