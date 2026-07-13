@@ -233,13 +233,23 @@ void APharaonEnemyShip::ApplyFracturedHullGC()
 	// Same art-frame gymnastics as HullMesh (Y-along-length -> X-forward body).
 	HullGCComp->SetRelativeLocationAndRotation(MeshRelativeLocation, MeshRelativeRotation);
 	HullGCComp->RegisterComponent();
+	bool bFragmentPoolReady = false;
 	if (HullFragmentPool)
 	{
 		HullFragmentPool->WaterLevelZ = WaterLevelZ;
-		HullFragmentPool->InitializePool(GC);
+		bFragmentPoolReady = HullFragmentPool->InitializePool(GC);
+	}
+	if (!bFragmentPoolReady)
+	{
+		HullGCComp->DestroyComponent();
+		HullGCComp = nullptr;
+		UE_LOG(LogPharaon, Warning,
+			TEXT("ENEMY MAN-O-WAR: fractured hull rejected because Box3D fragment slots could not initialize"));
+		return;
 	}
 
-	// The GC now IS the hull visual: hide the static hull mesh.
+	// The GC now IS the hull visual and every visible leaf has a physical release
+	// path. Keep the static hull if that invariant cannot be established.
 	if (HullMesh)
 	{
 		HullMesh->SetVisibility(false);
@@ -290,17 +300,18 @@ void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVe
 	ReleasedCompartments.Add(Comp);
 	++ChunkReleaseCount;
 
-	// A direct cannon strike must read immediately at combat distance. Six leaves
-	// creates an obvious hole; non-cannon damage keeps the restrained tier ladder.
-	const int32 K = bDirectCannonball ? 3 : (Tier >= 3) ? 3 : (Tier >= 2) ? 2 : 1;
-	ReleaseHullChunksNear(ImpactPoint, K, ImpactorVelCmS);
+	const int32 K = bDirectCannonball
+		? GetDirectHitFragmentCount(Tier)
+		: (Tier >= 3) ? 3 : (Tier >= 2) ? 2 : 1;
+	ReleaseHullChunksNear(ImpactPoint, ImpactNormal, Tier, K, ImpactorVelCmS);
 
 	UE_LOG(LogPharaon, Warning,
 		TEXT("ENEMY HULL CHUNKS BLOWN OFF - compartment %d (hit #%d, tier %d), K=%d"),
 		Comp, Count, Tier, K);
 }
 
-void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 K, const FVector& ImpactorVelCmS)
+void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact,
+	const FVector& ImpactNormal, int32 Tier, int32 K, const FVector& ImpactorVelCmS)
 {
 	K = FMath::Max(K, 1);
 	const FVector BurstNormal(0.0, 0.0, 1.0); // debris fan-out reference (up)
@@ -312,7 +323,7 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 	// (GetLocalRestTransforms / SetLocalRestTransforms — UE 5.8). No public per-index
 	// hide flag exists, so a hidden piece is collapsed to a point (the same trick the
 	// editor Fracture "Hide" attribute applies by zeroing the transform matrix).
-	TArray<FVector> BurstCentroids;
+	int32 ExactLeavesReleased = 0;
 	if (HullGCComp && HullGCComp->GetRestCollection())
 	{
 		TArray<FTransform> Local = HullGCComp->GetLocalRestTransforms();
@@ -357,8 +368,11 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 			Activation.WorldCentroid = Candidate->WorldCentroid;
 			Activation.WorldSizeCm = Candidate->SizeCm;
 			Activation.SourceComponentTransform = CompXf;
-			Activation.InitialLinearVelocityCmS = ShipVelocity
-				+ ImpactorVelCmS * 0.18 + FVector(0.0, 0.0, 220.0);
+			Activation.InitialLinearVelocityCmS = ImpactorVelCmS;
+			Activation.ImpactPoint = WorldImpact;
+			Activation.ImpactNormal = ImpactNormal;
+			Activation.ShipVelocityCmS = ShipVelocity;
+			Activation.Tier = Tier;
 			if (!HullFragmentPool || !HullFragmentPool->ActivateFragment(Activation))
 			{
 				UE_LOG(LogPharaon, Warning,
@@ -366,14 +380,14 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 				continue;
 			}
 
-			BurstCentroids.Add(Candidate->WorldCentroid);
 			Local[Idx].SetScale3D(FVector(KINDA_SMALL_NUMBER)); // collapse => hidden piece
 			HiddenChunks.Add(Idx);
+			++ExactLeavesReleased;
 			UE_LOG(LogPharaon, Log,
 				TEXT("ENEMY HULL LEAF SELECTED index=%d center=%s size=%s"),
 				Idx, *Candidate->WorldCentroid.ToCompactString(), *Candidate->SizeCm.ToCompactString());
 		}
-		if (Selected.Num() > 0)
+		if (ExactLeavesReleased > 0)
 		{
 			HullGCComp->SetLocalRestTransforms(Local, /*bOnlyLeaves*/ false);
 			// A render-only GC (no physics proxy) has nothing driving its render
@@ -384,21 +398,14 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 		}
 	}
 
-	// Burst matching Box3D HeavyDebris so the flying pieces splash/float like every
-	// other wreck: at the hidden chunk centroids (showcase) inheriting the impactor's
-	// velocity, or K pieces at the impact point when there is no GC (headless path).
+	// Exact leaves already are Box3D actors. Only fill any visual shortfall with the
+	// generic debris path; never stack a barrel/crate proxy on an exact GC leaf.
 	if (HeavyDebris)
 	{
-		if (BurstCentroids.Num() > 0)
+		const int32 FallbackCount = FMath::Max(0, K - ExactLeavesReleased);
+		if (FallbackCount > 0)
 		{
-			for (const FVector& C : BurstCentroids)
-			{
-				HeavyDebris->SpawnBurst(C, BurstNormal, ImpactorVelCmS, 1);
-			}
-		}
-		else
-		{
-			HeavyDebris->SpawnBurst(WorldImpact, BurstNormal, ImpactorVelCmS, K);
+			HeavyDebris->SpawnBurst(WorldImpact, BurstNormal, ImpactorVelCmS, FallbackCount);
 		}
 	}
 }
@@ -408,7 +415,8 @@ void APharaonEnemyShip::DebugBlowChunks(int32 K)
 	// Bow-ish impact point so successive invocations march recognizably down the
 	// hull as nearest-not-yet-hidden chunks are consumed.
 	const FVector Impact = GetActorTransform().TransformPosition(FVector(KeelHalfExtent.X * 0.6, 0.0, 0.0));
-	ReleaseHullChunksNear(Impact, FMath::Clamp(K, 1, 8), FVector(0.0, 0.0, 200.0));
+	ReleaseHullChunksNear(Impact, FVector::UpVector, 2,
+		FMath::Clamp(K, 1, 8), FVector(0.0, 0.0, 200.0));
 	UE_LOG(LogPharaon, Warning, TEXT("DEBUG: blew %d chunk(s) off %s at bow"), FMath::Clamp(K, 1, 8), *GetName());
 }
 

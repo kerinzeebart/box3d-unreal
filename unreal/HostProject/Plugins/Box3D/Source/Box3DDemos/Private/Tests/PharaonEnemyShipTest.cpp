@@ -244,6 +244,20 @@ bool FPharaonHullFragmentPhysicsPolicyTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonDirectHitFragmentCountTest,
+	"Box3D.Pharaon.DirectHitFragmentCount", PharaonEnemyTestFlags)
+bool FPharaonDirectHitFragmentCountTest::RunTest(const FString& Parameters)
+{
+	bool bOk = true;
+	bOk &= TestEqual(TEXT("Light cannon hit releases two leaves"),
+		APharaonEnemyShip::GetDirectHitFragmentCount(1), 2);
+	bOk &= TestEqual(TEXT("Medium cannon hit releases three leaves"),
+		APharaonEnemyShip::GetDirectHitFragmentCount(2), 3);
+	bOk &= TestEqual(TEXT("Heavy cannon hit releases four leaves"),
+		APharaonEnemyShip::GetDirectHitFragmentCount(3), 4);
+	return bOk;
+}
+
 // Scripted battery volleys sink a hostile man-o'-war. A gunner hull anchored 30 m
 // off the enemy's beam fires aimed broadsides (re-firing as each side reloads)
 // into the enemy's waterline; within the sim-step budget the enemy's flooding

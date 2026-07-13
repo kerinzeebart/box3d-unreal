@@ -127,6 +127,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
 	int32 GetHiddenChunkCount() const { return HiddenChunks.Num(); }
 
+	/** Direct cannon hits visibly release 2/3/4 leaves for damage tiers 1/2/3. */
+	static int32 GetDirectHitFragmentCount(int32 Tier)
+	{
+		return 1 + FMath::Clamp(Tier, 1, 3);
+	}
+
 	/** Deterministically choose bounded leaves without touching the GC. Excludes
 	 *  ineligible, tiny and oversized geometry, then accepts nearest leaves while
 	 *  the cumulative largest-face area remains inside MaxTotalAreaCm2. */
@@ -179,7 +185,8 @@ private:
 	 *  Box3D HeavyDebris at the chunk centroids inheriting ImpactorVelCmS so the
 	 *  flying pieces splash/float like all wreckage. Without the GC asset it just
 	 *  bursts K debris at the impact (the headless-testable path). */
-	void ReleaseHullChunksNear(const FVector& WorldImpact, int32 K, const FVector& ImpactorVelCmS);
+	void ReleaseHullChunksNear(const FVector& WorldImpact, const FVector& ImpactNormal,
+		int32 Tier, int32 K, const FVector& ImpactorVelCmS);
 
 	/** Mounted render-only fractured hull; null without the pack. */
 	UPROPERTY(Transient)
