@@ -50,6 +50,11 @@ FTransform UBox3DBodyComponent::GetBodyFrameTransform() const
 	return GetDrivenComponent()->GetComponentTransform();
 }
 
+FTransform UBox3DBodyComponent::GetCurrentFixedStepTransform() const
+{
+	return HasValidBody() ? CurrStepTransform : GetBodyFrameTransform();
+}
+
 void UBox3DBodyComponent::BeginPlay()
 {
 	Super::BeginPlay();

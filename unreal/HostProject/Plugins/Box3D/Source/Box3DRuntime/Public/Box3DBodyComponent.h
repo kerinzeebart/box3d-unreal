@@ -217,6 +217,12 @@ public:
 	/** World transform of the driven component — the frame the b3 body lives in. */
 	FTransform GetBodyFrameTransform() const;
 
+	/** Exact transform cached from the latest fixed-step move event. Unlike the
+	 *  driven component's interpolated render transform, this is safe to consume
+	 *  from post-step gameplay. Falls back to the driven transform until a valid
+	 *  body has established its initial fixed-step pose. */
+	FTransform GetCurrentFixedStepTransform() const;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

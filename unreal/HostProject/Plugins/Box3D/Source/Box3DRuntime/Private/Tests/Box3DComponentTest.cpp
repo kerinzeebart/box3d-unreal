@@ -347,4 +347,74 @@ bool FBox3DSensorOverlapEventTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DCurrentFixedStepPoseTest, "Box3D.Components.CurrentFixedStepPose", Box3DComponentTestFlags)
+bool FBox3DCurrentFixedStepPoseTest::RunTest(const FString& Parameters)
+{
+	const auto CapturePostStepPoses = [this](const TCHAR* WorldName, bool bBatchSteps)
+	{
+		TArray<FTransform> Poses;
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, FName(WorldName));
+		FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+		Context.SetCurrentWorld(World);
+		World->InitializeActorsForPlay(FURL());
+		World->GetWorldSettings()->NotifyBeginPlay();
+		World->GetWorldSettings()->NotifyMatchStarted();
+
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		AActor* Actor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(Actor);
+		Actor->SetRootComponent(Body);
+		Body->BodyType = EBox3DBodyType::Dynamic;
+		Body->GravityScale = 0.0f;
+		Body->SetWorldTransform(FTransform(FRotator(0.0, 15.0, 0.0), FVector(100.0, -50.0, 25.0)));
+		Body->RegisterComponent();
+		UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Actor);
+		Shape->HalfExtent = FVector(20.0);
+		Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+		Shape->RegisterComponent();
+
+		TestTrue(TEXT("Body valid for fixed-step pose trace"), Body->HasValidBody());
+		TestTrue(TEXT("Pre-move pose falls back to creation transform"),
+			Body->GetCurrentFixedStepTransform().Equals(Body->GetBodyFrameTransform(), 1e-6));
+		Body->SetLinearVelocity(FVector(600.0, -120.0, 30.0));
+		Body->SetAngularVelocity(FVector(0.0, 0.0, 0.4));
+		FDelegateHandle Handle = Subsystem->OnPostStep.AddLambda(
+			[&](UBox3DWorldSubsystem&, int64)
+			{
+				Poses.Add(Body->GetCurrentFixedStepTransform());
+			});
+
+		const float FixedStep = Subsystem->GetFixedTimeStep();
+		if (bBatchSteps)
+		{
+			Subsystem->Tick(FixedStep * 3.01f);
+		}
+		else
+		{
+			for (int32 Step = 0; Step < 3; ++Step)
+			{
+				Subsystem->Tick(FixedStep * 1.01f);
+			}
+		}
+		Subsystem->OnPostStep.Remove(Handle);
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+		return Poses;
+	};
+
+	const TArray<FTransform> Sequential = CapturePostStepPoses(TEXT("Box3DFixedPoseSequential"), false);
+	const TArray<FTransform> Batched = CapturePostStepPoses(TEXT("Box3DFixedPoseBatched"), true);
+	TestEqual(TEXT("Sequential trace has three fixed poses"), Sequential.Num(), 3);
+	TestEqual(TEXT("Batched trace has three fixed poses"), Batched.Num(), 3);
+	if (Sequential.Num() == Batched.Num())
+	{
+		for (int32 Index = 0; Index < Sequential.Num(); ++Index)
+		{
+			TestTrue(*FString::Printf(TEXT("Fixed pose %d is frame-pacing independent"), Index),
+				Sequential[Index].Equals(Batched[Index], 1e-4));
+		}
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

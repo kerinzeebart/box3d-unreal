@@ -134,14 +134,17 @@ bool UPharaonHullArmorComponent::InitializeArmor( APharaonEnemyShip* InOwner )
 	return AttachedVisuals.Num() == 24;
 }
 
-FVector UPharaonHullArmorComponent::ComputeLaunchVelocity( const FPharaonArmorImpact& Impact, const FVector& PanelWorldCenter )
+FVector UPharaonHullArmorComponent::ComputeWorldOutward( EPharaonArmorFace Face, const FTransform& BodyWorldTransform )
+{
+	return BodyWorldTransform.TransformVectorNoScale( GetPanelOutward( Face ) ).GetSafeNormal();
+}
+
+FVector UPharaonHullArmorComponent::ComputeLaunchVelocity( const FPharaonArmorImpact& Impact, const FVector& WorldOutward )
 {
 	const int32 Tier = FMath::Clamp( Impact.Tier, 1, 3 );
 	const double CarryFraction = 0.1 + 0.1 * Tier;
 	const FVector ProjectileCarry = ( Impact.ProjectileVelocityCmS * CarryFraction ).GetClampedToMaxSize( 2200.0 );
-	const FVector Outward =
-		( PanelWorldCenter - Impact.WorldImpact )
-			.GetSafeNormal( SMALL_NUMBER, Impact.ImpactNormal.GetSafeNormal( SMALL_NUMBER, FVector::UpVector ) );
+	const FVector Outward = WorldOutward.GetSafeNormal( SMALL_NUMBER, FVector::UpVector );
 	const double OutwardSpeed[] = { 180.0, 260.0, 340.0 };
 	const double UpwardSpeed[] = { 120.0, 180.0, 240.0 };
 	return Impact.ShipVelocityCmS + ProjectileCarry + Outward * OutwardSpeed[Tier - 1] +
@@ -185,14 +188,15 @@ int32 UPharaonHullArmorComponent::FindNearestPanel( const FVector& LocalImpact, 
 int32 UPharaonHullArmorComponent::ApplyCannonImpact( const FVector& WorldImpact, const FVector& ImpactNormal, int32 Tier,
 													 const FVector& ProjectileVelocityCmS, const FVector& ShipVelocityCmS )
 {
-	if ( !ArmorOwner || !ArmorOwner->Body || Panels.Num() == 0 )
+	if ( !ArmorOwner || !ArmorOwner->Body || !ArmorOwner->Body->HasValidBody() || Panels.Num() == 0 )
 	{
 		return 0;
 	}
 
 	const FPharaonArmorImpact Impact{ WorldImpact, ImpactNormal, ProjectileVelocityCmS, ShipVelocityCmS,
 									  FMath::Clamp( Tier, 1, 3 ) };
-	const FVector LocalImpact = ArmorOwner->Body->GetComponentTransform().InverseTransformPosition( WorldImpact );
+	const FTransform OwnerBodyPose = ArmorOwner->Body->GetCurrentFixedStepTransform();
+	const FVector LocalImpact = OwnerBodyPose.InverseTransformPosition( WorldImpact );
 	const TArray<int32> Selected = SelectNearestPanels( Panels, PanelHealth, LocalImpact, Impact.Tier );
 	int32 Released = 0;
 	for ( const int32 Index : Selected )
@@ -207,7 +211,7 @@ int32 UPharaonHullArmorComponent::ApplyCannonImpact( const FVector& WorldImpact,
 			ApplyLoosenedVisual( Index );
 			continue;
 		}
-		if ( TryDetachPanel( Index, Impact ) )
+		if ( TryDetachPanel( Index, Impact, OwnerBodyPose ) )
 		{
 			++Released;
 		}
@@ -219,7 +223,8 @@ int32 UPharaonHullArmorComponent::ApplyCannonImpact( const FVector& WorldImpact,
 	return Released;
 }
 
-bool UPharaonHullArmorComponent::TryDetachPanel( int32 Index, const FPharaonArmorImpact& Impact )
+bool UPharaonHullArmorComponent::TryDetachPanel( int32 Index, const FPharaonArmorImpact& Impact,
+														  const FTransform& OwnerBodyPose )
 {
 	if ( !Panels.IsValidIndex( Index ) || !AttachedVisuals.IsValidIndex( Index ) || !Detached.IsValidIndex( Index ) ||
 		 Detached[Index] || !AttachedVisuals[Index] )
@@ -234,8 +239,10 @@ bool UPharaonHullArmorComponent::TryDetachPanel( int32 Index, const FPharaonArmo
 		return false;
 	}
 
-	const FTransform AttachedWorld = AttachedVisual->GetComponentTransform();
-	const FTransform SpawnTransform( AttachedWorld.GetRotation(), AttachedWorld.GetLocation() );
+	const FTransform AttachedRelative = AttachedVisual->GetRelativeTransform();
+	const FTransform PanelRelative( AttachedRelative.GetRotation(), AttachedRelative.GetLocation() );
+	const FTransform SpawnTransform = PanelRelative * OwnerBodyPose;
+	const FVector Outward = ComputeWorldOutward( Panels[Index].Face, OwnerBodyPose );
 	ABox3DBodyActor* Fragment = World->SpawnActorDeferred<ABox3DBodyActor>(
 		ABox3DBodyActor::StaticClass(), SpawnTransform, ArmorOwner, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn );
 	if ( !Fragment )
@@ -286,11 +293,8 @@ bool UPharaonHullArmorComponent::TryDetachPanel( int32 Index, const FPharaonArmo
 		return false;
 	}
 
-	Body->SetLinearVelocity( ComputeLaunchVelocity( Impact, SpawnTransform.GetLocation() ) );
+	Body->SetLinearVelocity( ComputeLaunchVelocity( Impact, Outward ) );
 	Body->SetAngularVelocity( ComputeInitialAngularVelocity( Index ) );
-	const FVector Outward =
-		( SpawnTransform.GetLocation() - Impact.WorldImpact )
-			.GetSafeNormal( SMALL_NUMBER, Impact.ImpactNormal.GetSafeNormal( SMALL_NUMBER, FVector::UpVector ) );
 	const FVector LocalOutward = SpawnTransform.InverseTransformVectorNoScale( Outward ).GetAbs();
 	const FVector HalfExtent = Panels[Index].HalfExtentCm;
 	const double EdgeDistance = FVector::DotProduct( LocalOutward, HalfExtent );
@@ -370,13 +374,14 @@ void UPharaonHullArmorComponent::HandlePostStep( UBox3DWorldSubsystem& World, in
 		{
 			continue;
 		}
-		if ( !IsValid( Fragment ) || !Buoyancy || !Panels.IsValidIndex( Index ) )
+		UBox3DBodyComponent* FragmentBody = IsValid( Fragment ) ? Fragment->GetBodyComponent() : nullptr;
+		if ( !FragmentBody || !FragmentBody->HasValidBody() || !Buoyancy || !Panels.IsValidIndex( Index ) )
 		{
 			ReclaimFragment( Index );
 			continue;
 		}
 
-		const FVector Location = Fragment->GetActorLocation();
+		const FVector Location = FragmentBody->GetCurrentFixedStepTransform().GetLocation();
 		const double SurfaceZ = Buoyancy->GetWaterSurfaceZ( Location, float( SimTime ) );
 		if ( FirstImmersedSimTimes[Index] < 0.0 && Location.Z - Panels[Index].HalfExtentCm.Z <= SurfaceZ )
 		{

@@ -66,7 +66,8 @@ public:
 		return InOutHealth == 0;
 	}
 	static bool HasFinitePositiveBounds( FVector BoundsHalfExtent );
-	static FVector ComputeLaunchVelocity( const FPharaonArmorImpact& Impact, const FVector& PanelWorldCenter );
+	static FVector ComputeWorldOutward( EPharaonArmorFace Face, const FTransform& BodyWorldTransform );
+	static FVector ComputeLaunchVelocity( const FPharaonArmorImpact& Impact, const FVector& WorldOutward );
 	static FVector ComputeInitialAngularVelocity( int32 PanelIndex );
 	static float EvaluateWaterloggedBuoyancyScale( double FirstImmersedSimTime, double SimTimeSeconds, float DelaySeconds,
 												   float DurationSeconds, float FounderedScale );
@@ -104,7 +105,7 @@ protected:
 	virtual void EndPlay( const EEndPlayReason::Type EndPlayReason ) override;
 
 private:
-	bool TryDetachPanel( int32 Index, const FPharaonArmorImpact& Impact );
+	bool TryDetachPanel( int32 Index, const FPharaonArmorImpact& Impact, const FTransform& OwnerBodyPose );
 	void ApplyLoosenedVisual( int32 Index );
 	void HandlePostStep( UBox3DWorldSubsystem& World, int64 StepIndex );
 	void ReclaimFragment( int32 Index );

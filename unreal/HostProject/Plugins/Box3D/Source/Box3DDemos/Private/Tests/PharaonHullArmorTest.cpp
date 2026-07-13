@@ -242,11 +242,18 @@ bool FPharaonHullArmorDetachmentTest::RunTest( const FString& Parameters )
 		UpperFragment ? UpperFragment->FindComponentByClass<UBox3DBoxShapeComponent>() : nullptr;
 	TestTrue( TEXT( "Detached shape uses authored panel extents" ),
 			  UpperShape && UpperShape->HalfExtent.Equals( Layout[Upper].HalfExtentCm ) );
+	TestTrue( TEXT( "Detached shape uses wood density and friction" ), UpperShape && FMath::IsNearlyEqual( UpperShape->Density, 520.0f ) &&
+				  FMath::IsNearlyEqual( UpperShape->Friction, 0.45f ) );
 	UBox3DBuoyancyComponent* UpperBuoyancy =
 		UpperFragment ? UpperFragment->FindComponentByClass<UBox3DBuoyancyComponent>() : nullptr;
 	TestTrue( TEXT( "Detached panel has configured buoyancy" ),
 			  UpperBuoyancy && UpperBuoyancy->AutoSampleGrid == FIntPoint( 2, 2 ) &&
 				  FMath::IsNearlyEqual( UpperBuoyancy->FluidDensity, 1025.0f ) );
+	TestTrue( TEXT( "Detached panel uses water-body drag policy" ), UpperBuoyancy &&
+				  UpperBuoyancy->SurfaceMode == EBox3DWaterSurfaceMode::WaterBody &&
+				  FMath::IsNearlyEqual( UpperBuoyancy->WaterBodyWaveAmplitudeScale, 80.0f / 508.125f ) &&
+				  FMath::IsNearlyEqual( UpperBuoyancy->LinearDragCoefficient, 4500.0f ) &&
+				  FMath::IsNearlyEqual( UpperBuoyancy->AngularDragCoefficient, 3000.0f ) );
 	TestTrue( TEXT( "Initial yaw is bounded" ),
 			  FMath::Abs( UPharaonHullArmorComponent::ComputeInitialAngularVelocity( Upper ).Z ) <= 0.18 );
 	FPharaonArmorImpact HeavyLaunch;
@@ -255,7 +262,7 @@ bool FPharaonHullArmorDetachmentTest::RunTest( const FString& Parameters )
 	HeavyLaunch.ProjectileVelocityCmS = FVector( 10000.0, 0.0, 0.0 );
 	HeavyLaunch.Tier = 3;
 	TestTrue( TEXT( "Projectile carry and tier kick follow launch contract" ),
-			  UPharaonHullArmorComponent::ComputeLaunchVelocity( HeavyLaunch, FVector::ZeroVector )
+			  UPharaonHullArmorComponent::ComputeLaunchVelocity( HeavyLaunch, FVector( 0.0, -1.0, 0.0 ) )
 				  .Equals( FVector( 2200.0, -340.0, 240.0 ) ) );
 
 	const FVector LocalLowerImpact = Layout[0].LocalTransform.GetLocation();
@@ -274,6 +281,146 @@ bool FPharaonHullArmorDetachmentTest::RunTest( const FString& Parameters )
 	TestNotNull( TEXT( "Lower detached actor" ), Armor->GetDetachedPanelActor( Lower ) );
 
 	TearDownArmorWorld( World );
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST( FPharaonHullArmorCanonicalOutwardTest, "Box3D.Pharaon.HullArmor.CanonicalOutward",
+	PharaonHullArmorTestFlags )
+
+bool FPharaonHullArmorCanonicalOutwardTest::RunTest( const FString& Parameters )
+{
+	UWorld* World = MakeArmorPlayWorld( TEXT( "PharaonHullArmorCanonicalOutward" ) );
+	APharaonEnemyShip* Enemy = SpawnArmorEnemy( World );
+	if ( !TestNotNull( TEXT( "Enemy" ), Enemy ) || !TestNotNull( TEXT( "Armor" ), Enemy->HullArmor.Get() ) )
+	{
+		TearDownArmorWorld( World );
+		return false;
+	}
+
+	Enemy->SetActorRotation( FRotator( 8.0, 37.0, -4.0 ) );
+	UPharaonHullArmorComponent* Armor = Enemy->HullArmor;
+	const TArray<FPharaonArmorPanelDefinition> Layout = UPharaonHullArmorComponent::BuildPanelLayout( Enemy->KeelHalfExtent );
+	const int32 RepresentativeIndices[] = { 1, 9, 17, 21 };
+	for ( const int32 RepresentativeIndex : RepresentativeIndices )
+	{
+		const EPharaonArmorFace Face = Layout[RepresentativeIndex].Face;
+		const FTransform BodyPose = Enemy->Body->GetCurrentFixedStepTransform();
+		const FVector CanonicalOutward = UPharaonHullArmorComponent::ComputeWorldOutward( Face, BodyPose );
+		const FVector TangentOffset = Face == EPharaonArmorFace::Port || Face == EPharaonArmorFace::Starboard
+			? FVector( 110.0, 0.0, 45.0 )
+			: FVector( 0.0, 70.0, 45.0 );
+		const FVector OffCenterLocalImpact = Layout[RepresentativeIndex].LocalTransform.GetLocation() + TangentOffset;
+		const FVector WorldImpact = BodyPose.TransformPosition( OffCenterLocalImpact );
+
+		TSet<int32> PreviouslyDetached;
+		for ( int32 Index = 0; Index < Layout.Num(); ++Index )
+		{
+			if ( Armor->GetDetachedPanelActor( Index ) )
+			{
+				PreviouslyDetached.Add( Index );
+			}
+		}
+		TestEqual( TEXT( "Heavy off-center hit releases three adjacent panels" ),
+			Armor->ApplyCannonImpact( WorldImpact, -CanonicalOutward, 3, FVector::ZeroVector, FVector::ZeroVector ), 3 );
+
+		int32 NewFragments = 0;
+		for ( int32 Index = 0; Index < Layout.Num(); ++Index )
+		{
+			ABox3DBodyActor* Fragment = Armor->GetDetachedPanelActor( Index );
+			if ( !Fragment || PreviouslyDetached.Contains( Index ) )
+			{
+				continue;
+			}
+			++NewFragments;
+			const FVector PanelOutward = UPharaonHullArmorComponent::ComputeWorldOutward( Layout[Index].Face, BodyPose );
+			TestTrue( *FString::Printf( TEXT( "Face %d panel %d separates outward" ), int32( Face ), Index ),
+				FVector::DotProduct( Fragment->GetBodyComponent()->GetLinearVelocity(), PanelOutward ) > 100.0 );
+		}
+		TestEqual( TEXT( "All three newly selected panels have actors" ), NewFragments, 3 );
+	}
+
+	TearDownArmorWorld( World );
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST( FPharaonHullArmorFramePacingTest, "Box3D.Pharaon.HullArmor.FramePacing",
+	PharaonHullArmorTestFlags )
+
+bool FPharaonHullArmorFramePacingTest::RunTest( const FString& Parameters )
+{
+	struct FScenarioResult
+	{
+		int32 ReleasedIndex = INDEX_NONE;
+		int32 ActiveFragments = INDEX_NONE;
+		int32 DetachedPanels = INDEX_NONE;
+	};
+	const auto RunScenario = [this]( const TCHAR* WorldName, bool bBatchSteps )
+	{
+		FScenarioResult Result;
+		UWorld* World = MakeArmorPlayWorld( WorldName );
+		APharaonEnemyShip* Enemy = SpawnArmorEnemy( World );
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if ( !Enemy || !Enemy->HullArmor || !Subsystem )
+		{
+			TearDownArmorWorld( World );
+			return Result;
+		}
+
+		UPharaonHullArmorComponent* Armor = Enemy->HullArmor;
+		const TArray<FPharaonArmorPanelDefinition> Layout =
+			UPharaonHullArmorComponent::BuildPanelLayout( Enemy->KeelHalfExtent );
+		Armor->MaxFragmentLifetimeSeconds = Subsystem->GetFixedTimeStep() * 2.5f;
+		Enemy->Body->SetAngularVelocity( FVector( 0.0, 0.0, 8.0 ) );
+		int32 PostStepCount = 0;
+		FDelegateHandle Handle = Subsystem->OnPostStep.AddLambda(
+			[&]( UBox3DWorldSubsystem&, int64 )
+			{
+				++PostStepCount;
+				if ( PostStepCount != 3 )
+				{
+					return;
+				}
+				const FTransform BodyPose = Enemy->Body->GetCurrentFixedStepTransform();
+				const FVector BoundaryImpactLocal( 10.0, -Enemy->KeelHalfExtent.Y, 0.5 * Enemy->KeelHalfExtent.Z );
+				const FVector WorldImpact = BodyPose.TransformPosition( BoundaryImpactLocal );
+				const FVector Outward = UPharaonHullArmorComponent::ComputeWorldOutward( EPharaonArmorFace::Port, BodyPose );
+				Armor->ApplyCannonImpact( WorldImpact, -Outward, 1, FVector::ZeroVector, FVector::ZeroVector );
+				for ( int32 Index = 0; Index < Layout.Num(); ++Index )
+				{
+					if ( Armor->GetDetachedPanelActor( Index ) )
+					{
+						Result.ReleasedIndex = Index;
+						break;
+					}
+				}
+			} );
+
+		const float FixedStep = Subsystem->GetFixedTimeStep();
+		if ( bBatchSteps )
+		{
+			Subsystem->Tick( FixedStep * 6.01f );
+		}
+		else
+		{
+			for ( int32 Step = 0; Step < 6; ++Step )
+			{
+				Subsystem->Tick( FixedStep * 1.01f );
+			}
+		}
+		Subsystem->OnPostStep.Remove( Handle );
+		Result.ActiveFragments = Armor->GetActiveFragmentCount();
+		Result.DetachedPanels = Armor->GetDetachedPanelCount();
+		TearDownArmorWorld( World );
+		return Result;
+	};
+
+	const FScenarioResult Sequential = RunScenario( TEXT( "PharaonArmorPacingSequential" ), false );
+	const FScenarioResult Batched = RunScenario( TEXT( "PharaonArmorPacingBatched" ), true );
+	TestTrue( TEXT( "Sequential scenario released a panel" ), Sequential.ReleasedIndex != INDEX_NONE );
+	TestEqual( TEXT( "Selection is independent of frame pacing" ), Batched.ReleasedIndex, Sequential.ReleasedIndex );
+	TestEqual( TEXT( "Sequential fragment reclaimed on fixed clock" ), Sequential.ActiveFragments, 0 );
+	TestEqual( TEXT( "Batched fragment reclaimed on fixed clock" ), Batched.ActiveFragments, Sequential.ActiveFragments );
+	TestEqual( TEXT( "Detached state is permanent in both pacing modes" ), Batched.DetachedPanels, Sequential.DetachedPanels );
 	return true;
 }
 
