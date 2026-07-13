@@ -2,6 +2,14 @@
 
 #include "PharaonHullArmorComponent.h"
 
+#include "PharaonEnemyShip.h"
+
+#include "Box3DBodyComponent.h"
+
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Misc/PackageName.h"
+
 namespace
 {
 	constexpr double PanelFill = 0.94;
@@ -18,6 +26,84 @@ namespace
 		Panel.LocalTransform.SetLocation(Location);
 		Panel.HalfExtentCm = HalfExtentCm;
 	}
+}
+
+UPharaonHullArmorComponent::UPharaonHullArmorComponent()
+{
+	PanelMesh = TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(
+		TEXT("/Game/PharaonAssets/Meshes/Props/SM_Pirate_Board_00.SM_Pirate_Board_00")));
+}
+
+bool UPharaonHullArmorComponent::InitializeArmor(APharaonEnemyShip* InOwner)
+{
+	if (!InOwner || !InOwner->Body)
+	{
+		return false;
+	}
+	if (AttachedVisuals.Num() > 0)
+	{
+		return AttachedVisuals.Num() == Panels.Num();
+	}
+
+	UStaticMesh* Mesh = nullptr;
+	const FString PackageName = PanelMesh.ToSoftObjectPath().GetLongPackageName();
+	if (!PackageName.IsEmpty() && FPackageName::DoesPackageExist(PackageName))
+	{
+		Mesh = PanelMesh.LoadSynchronous();
+	}
+	if (!Mesh)
+	{
+		Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	}
+	if (!Mesh)
+	{
+		return false;
+	}
+
+	Panels = BuildPanelLayout(InOwner->KeelHalfExtent);
+	AttachedVisuals.Reserve(Panels.Num());
+	PanelHealth.Reserve(Panels.Num());
+	Detached.Reserve(Panels.Num());
+	const FVector MeshHalfExtent = Mesh->GetBounds().BoxExtent;
+	for (const FPharaonArmorPanelDefinition& Panel : Panels)
+	{
+		UStaticMeshComponent* Visual = NewObject<UStaticMeshComponent>(
+			InOwner, *FString::Printf(TEXT("HullArmorPanel_%02d"), Panel.Index));
+		Visual->SetStaticMesh(Mesh);
+		Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Visual->SetGenerateOverlapEvents(false);
+		Visual->AttachToComponent(InOwner->Body, FAttachmentTransformRules::KeepRelativeTransform);
+		Visual->SetRelativeTransform(Panel.LocalTransform);
+		Visual->SetRelativeScale3D(Panel.HalfExtentCm / MeshHalfExtent);
+		Visual->RegisterComponent();
+
+		AttachedVisuals.Add(Visual);
+		PanelHealth.Add(Panel.bUpper ? 1 : 2);
+		Detached.Add(false);
+	}
+	return AttachedVisuals.Num() == 24;
+}
+
+int32 UPharaonHullArmorComponent::GetAttachedPanelCount() const
+{
+	return AttachedVisuals.Num() - GetDetachedPanelCount();
+}
+
+int32 UPharaonHullArmorComponent::GetDetachedPanelCount() const
+{
+	int32 Count = 0;
+	for (const bool bDetached : Detached)
+	{
+		Count += bDetached ? 1 : 0;
+	}
+	return Count;
+}
+
+UStaticMeshComponent* UPharaonHullArmorComponent::GetAttachedVisual(int32 Index) const
+{
+	return AttachedVisuals.IsValidIndex(Index) && (!Detached.IsValidIndex(Index) || !Detached[Index])
+		? AttachedVisuals[Index].Get()
+		: nullptr;
 }
 
 TArray<FPharaonArmorPanelDefinition> UPharaonHullArmorComponent::BuildPanelLayout(

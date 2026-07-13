@@ -4,6 +4,7 @@
 #include "PharaonCannonball.h"
 #include "PharaonLog.h"
 #include "PharaonHullFragmentPoolComponent.h"
+#include "PharaonHullArmorComponent.h"
 #include "PharaonSalvage.h"
 
 #include "Box3DBodyComponent.h"
@@ -34,11 +35,13 @@ APharaonEnemyShip::APharaonEnemyShip()
 		TEXT("/Game/PharaonAssets/Meshes/Ship/SM_ShipMainBody_00_SM_ShipMainBody_00/GC_SM_ShipMainBody_00_Fractured.GC_SM_ShipMainBody_00_Fractured")));
 
 	HullFragmentPool = CreateDefaultSubobject<UPharaonHullFragmentPoolComponent>(TEXT("HullFragmentPool"));
+	HullArmor = CreateDefaultSubobject<UPharaonHullArmorComponent>(TEXT("HullArmor"));
 }
 
 void APharaonEnemyShip::BeginPlay()
 {
 	Super::BeginPlay();
+	HullArmor->InitializeArmor(this);
 	ApplyFracturedHullGC();
 }
 

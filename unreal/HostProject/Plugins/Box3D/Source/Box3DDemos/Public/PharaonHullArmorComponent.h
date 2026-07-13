@@ -6,6 +6,10 @@
 #include "Components/ActorComponent.h"
 #include "PharaonHullArmorComponent.generated.h"
 
+class APharaonEnemyShip;
+class UStaticMesh;
+class UStaticMeshComponent;
+
 UENUM()
 enum class EPharaonArmorFace : uint8
 {
@@ -34,6 +38,8 @@ class BOX3DDEMOS_API UPharaonHullArmorComponent : public UActorComponent
 	GENERATED_BODY()
 
 public:
+	UPharaonHullArmorComponent();
+
 	static TArray<FPharaonArmorPanelDefinition> BuildPanelLayout(FVector HullHalfExtentCm);
 	static TArray<int32> SelectNearestPanels(
 		const TArray<FPharaonArmorPanelDefinition>& Layout,
@@ -47,4 +53,20 @@ public:
 		InOutHealth = FMath::Max(0, InOutHealth - FMath::Max(0, Damage));
 		return InOutHealth == 0;
 	}
+
+	bool InitializeArmor(APharaonEnemyShip* InOwner);
+	int32 GetAttachedPanelCount() const;
+	int32 GetDetachedPanelCount() const;
+	UStaticMeshComponent* GetAttachedVisual(int32 Index) const;
+
+	UPROPERTY(EditAnywhere, Category = "Pharaon|Armor")
+	TSoftObjectPtr<UStaticMesh> PanelMesh;
+
+private:
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> AttachedVisuals;
+
+	TArray<FPharaonArmorPanelDefinition> Panels;
+	TArray<int32> PanelHealth;
+	TArray<bool> Detached;
 };

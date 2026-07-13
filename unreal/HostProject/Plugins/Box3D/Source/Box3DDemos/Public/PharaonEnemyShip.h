@@ -9,6 +9,7 @@
 class UGeometryCollection;
 class UGeometryCollectionComponent;
 class UPharaonHullFragmentPoolComponent;
+class UPharaonHullArmorComponent;
 
 /** Pure selection input for one renderable Geometry Collection leaf. Bounds are
  *  expressed in world centimetres so the selector is independent of GC scale. */
@@ -159,6 +160,9 @@ public:
 	 *  successfully activates the corresponding leaf visual. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture")
 	TObjectPtr<UPharaonHullFragmentPoolComponent> HullFragmentPool;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Armor")
+	TObjectPtr<UPharaonHullArmorComponent> HullArmor;
 
 protected:
 	virtual void BeginPlay() override;

@@ -4,7 +4,13 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "PharaonEnemyShip.h"
 #include "PharaonHullArmorComponent.h"
+
+#include "Components/StaticMeshComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/WorldSettings.h"
 
 static constexpr EAutomationTestFlags PharaonHullArmorTestFlags =
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
@@ -32,6 +38,68 @@ namespace
 		}
 		return Count;
 	}
+
+	UWorld* MakeArmorPlayWorld(const TCHAR* Name)
+	{
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, FName(Name));
+		FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+		Context.SetCurrentWorld(World);
+		World->InitializeActorsForPlay(FURL());
+		World->GetWorldSettings()->NotifyBeginPlay();
+		World->GetWorldSettings()->NotifyMatchStarted();
+		return World;
+	}
+
+	void TearDownArmorWorld(UWorld* World)
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	}
+
+	APharaonEnemyShip* SpawnArmorEnemy(UWorld* World)
+	{
+		const FTransform Transform = FTransform::Identity;
+		APharaonEnemyShip* Enemy = World->SpawnActorDeferred<APharaonEnemyShip>(
+			APharaonEnemyShip::StaticClass(), Transform);
+		if (Enemy)
+		{
+			Enemy->FinishSpawning(Transform);
+		}
+		return Enemy;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonHullArmorInitializationTest,
+	"Box3D.Pharaon.HullArmor.Initialization", PharaonHullArmorTestFlags)
+
+bool FPharaonHullArmorInitializationTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeArmorPlayWorld(TEXT("PharaonHullArmorInitialization"));
+	APharaonEnemyShip* Enemy = SpawnArmorEnemy(World);
+	if (!TestNotNull(TEXT("Enemy"), Enemy))
+	{
+		TearDownArmorWorld(World);
+		return false;
+	}
+
+	TestNotNull(TEXT("Armor component"), Enemy->HullArmor.Get());
+	if (Enemy->HullArmor)
+	{
+		TestEqual(TEXT("Attached armor panels"), Enemy->HullArmor->GetAttachedPanelCount(), 24);
+		TestEqual(TEXT("No detached armor"), Enemy->HullArmor->GetDetachedPanelCount(), 0);
+		for (int32 Index = 0; Index < 24; ++Index)
+		{
+			UStaticMeshComponent* Visual = Enemy->HullArmor->GetAttachedVisual(Index);
+			TestNotNull(*FString::Printf(TEXT("Panel %d visual"), Index), Visual);
+			if (Visual)
+			{
+				TestFalse(TEXT("Attached panel has no collision"),
+					Visual->GetCollisionEnabled() != ECollisionEnabled::NoCollision);
+			}
+		}
+	}
+	TearDownArmorWorld(World);
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonHullArmorLayoutTest,
