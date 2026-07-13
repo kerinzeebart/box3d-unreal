@@ -60,9 +60,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Cask")
 	FVector CaskHalfExtent = FVector(40.0, 40.0, 52.0);
 
-	/** Cask density, kg/m^3. Well below water so it rides high and visible. */
+	/** Cask density, kg/m^3. Slightly above half water density so roughly half
+	 *  the barrel stays visible without appearing to perch on the surface. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Cask", meta = (ClampMin = "0"))
-	float CaskDensity = 250.0f;
+	float CaskDensity = 550.0f;
 
 	/** Barrel visual; fitted to the cask box when the art pack is present. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Cask")

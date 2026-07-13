@@ -354,6 +354,40 @@ bool FPharaonSalvageYawStabilityTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// Salvage must remain easy to spot without perching almost entirely above the
+// surface. On flat water the fitted barrel should settle close to half immersed.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonSalvageDraftTest, "Box3D.Pharaon.SalvageRestsHalfSubmerged", PharaonCannonTestFlags)
+bool FPharaonSalvageDraftTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeCannonPlayWorld(TEXT("PharaonSalvageDraft"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownCannonWorld(World); return false; }
+
+		const FTransform Xf(FQuat::Identity, FVector::ZeroVector);
+		APharaonSalvage* Cask = World->SpawnActorDeferred<APharaonSalvage>(APharaonSalvage::StaticClass(), Xf);
+		if (!TestNotNull(TEXT("Cask"), Cask)) { TearDownCannonWorld(World); return false; }
+		Cask->WaterLevelZ = 0.0f;
+		Cask->FinishSpawning(Xf);
+		Cask->Buoyancy->SurfaceMode = EBox3DWaterSurfaceMode::AnalyticWaves;
+		Cask->Buoyancy->Waves.Reset();
+
+		for (int32 Step = 0; Step < 360; ++Step)
+		{
+			Sub->Tick(DT);
+		}
+
+		const float VisibleHeight = Cask->GetActorLocation().Z + Cask->CaskHalfExtent.Z;
+		bOk &= TestTrue(
+			FString::Printf(TEXT("Floating pickup exposes 40-60 cm above water (actual %.1f)"), VisibleHeight),
+			VisibleHeight >= 40.0f && VisibleHeight <= 60.0f);
+		bOk &= TestTrue(TEXT("Floating pickup settles vertically"), FMath::Abs(Cask->Body->GetLinearVelocity().Z) < 2.0f);
+	}
+	TearDownCannonWorld(World);
+	return bOk;
+}
+
 // Mouse-aim (Cannon-Fodder) fire: with a target 60 m off the STARBOARD beam of an
 // anchored ship on flat water, FireAtWorldLocation picks the STARBOARD battery
 // (functional handedness assertion) and its per-gun ballistic elevation solve puts
