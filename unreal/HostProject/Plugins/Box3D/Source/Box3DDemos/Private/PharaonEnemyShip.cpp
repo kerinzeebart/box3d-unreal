@@ -132,6 +132,69 @@ int32 APharaonEnemyShip::GetCompartmentHitCount(int32 Comp) const
 	return Found ? *Found : 0;
 }
 
+TArray<int32> APharaonEnemyShip::SelectHullLeafCandidates(
+	const TArray<FPharaonHullLeafCandidate>& Candidates,
+	const FVector& WorldImpact, int32 MaxCount,
+	float MinLongestDimensionCm, float MaxLongestDimensionCm,
+	float MaxTotalAreaCm2)
+{
+	struct FScoredLeaf
+	{
+		int32 TransformIndex = INDEX_NONE;
+		double DistanceSquared = 0.0;
+		float VisualAreaCm2 = 0.0f;
+	};
+
+	TArray<FScoredLeaf> Scored;
+	for (const FPharaonHullLeafCandidate& Candidate : Candidates)
+	{
+		const FVector Size = Candidate.SizeCm.GetAbs();
+		const float Longest = Size.GetMax();
+		if (!Candidate.bEligible || Candidate.TransformIndex == INDEX_NONE
+			|| Longest < MinLongestDimensionCm || Longest > MaxLongestDimensionCm)
+		{
+			continue;
+		}
+
+		const float Area = FMath::Max3(
+			static_cast<float>(Size.X * Size.Y),
+			static_cast<float>(Size.X * Size.Z),
+			static_cast<float>(Size.Y * Size.Z));
+		if (Area <= 0.0f || Area > MaxTotalAreaCm2)
+		{
+			continue;
+		}
+		Scored.Add({ Candidate.TransformIndex,
+			FVector::DistSquared(Candidate.WorldCentroid, WorldImpact), Area });
+	}
+
+	Scored.Sort([](const FScoredLeaf& A, const FScoredLeaf& B)
+	{
+		if (!FMath::IsNearlyEqual(A.DistanceSquared, B.DistanceSquared))
+		{
+			return A.DistanceSquared < B.DistanceSquared;
+		}
+		return A.TransformIndex < B.TransformIndex;
+	});
+
+	TArray<int32> Selected;
+	const int32 Limit = FMath::Max(0, MaxCount);
+	float UsedAreaCm2 = 0.0f;
+	for (const FScoredLeaf& Leaf : Scored)
+	{
+		if (Selected.Num() >= Limit)
+		{
+			break;
+		}
+		if (UsedAreaCm2 + Leaf.VisualAreaCm2 <= MaxTotalAreaCm2)
+		{
+			Selected.Add(Leaf.TransformIndex);
+			UsedAreaCm2 += Leaf.VisualAreaCm2;
+		}
+	}
+	return Selected;
+}
+
 void APharaonEnemyShip::ApplyFracturedHullGC()
 {
 	if (HullGCComp || FracturedHullGC.IsNull() || !Body)
@@ -221,7 +284,7 @@ void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVe
 
 	// A direct cannon strike must read immediately at combat distance. Six leaves
 	// creates an obvious hole; non-cannon damage keeps the restrained tier ladder.
-	const int32 K = bDirectCannonball ? 6 : (Tier >= 3) ? 4 : (Tier >= 2) ? 3 : 2;
+	const int32 K = bDirectCannonball ? 3 : (Tier >= 3) ? 3 : (Tier >= 2) ? 2 : 1;
 	ReleaseHullChunksNear(ImpactPoint, K, ImpactorVelCmS);
 
 	UE_LOG(LogPharaon, Warning,
@@ -249,40 +312,44 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact, int32 
 		const TSharedPtr<FGeometryCollection, ESPMode::ThreadSafe> Collection =
 			HullGCComp->GetRestCollection()->GetGeometryCollection();
 
-		TArray<int32> Candidates;
+		TArray<FPharaonHullLeafCandidate> Candidates;
 		Candidates.Reserve(Local.Num());
 		for (int32 i = 0; i < Local.Num(); ++i)
 		{
-			// Cluster/root transforms do not own render geometry. Selecting them was
-			// the live defect: the bookkeeping advanced and debris spawned, but the
-			// visible hull often remained unchanged.
-			if (!HiddenChunks.Contains(i) && Collection && Collection->IsGeometry(i))
+			if (Collection && Collection->IsGeometry(i)
+				&& Collection->TransformToGeometryIndex.IsValidIndex(i))
 			{
-				Candidates.Add(i);
+				const int32 GeometryIndex = Collection->TransformToGeometryIndex[i];
+				if (Collection->BoundingBox.IsValidIndex(GeometryIndex))
+				{
+					const FTransform PieceInComponent = GeometryCollectionAlgo::GlobalMatrix(
+						Collection->Transform, Collection->Parent, i);
+					const FTransform PieceWorld = PieceInComponent * CompXf;
+					const FBox WorldBounds = Collection->BoundingBox[GeometryIndex].TransformBy(PieceWorld);
+					Candidates.Add({ i, WorldBounds.GetCenter(), WorldBounds.GetSize(),
+						!HiddenChunks.Contains(i) && WorldBounds.IsValid });
+				}
 			}
 		}
-		auto WorldCentroid = [&Collection, &CompXf](int32 Index)
+		const TArray<int32> Selected = SelectHullLeafCandidates(
+			Candidates, WorldImpact, K, MinHullChunkDimensionCm,
+			MaxHullChunkDimensionCm, MaxHullChunkAreaPerHitCm2);
+		for (const int32 Idx : Selected)
 		{
-			const FTransform PieceInComponent = GeometryCollectionAlgo::GlobalMatrix(
-				Collection->Transform, Collection->Parent, Index);
-			return CompXf.TransformPosition(PieceInComponent.GetLocation());
-		};
-		Candidates.Sort([&WorldCentroid, &WorldImpact](int32 A, int32 B)
-		{
-			const double DA = FVector::DistSquared(WorldCentroid(A), WorldImpact);
-			const double DB = FVector::DistSquared(WorldCentroid(B), WorldImpact);
-			return DA < DB;
-		});
-
-		const int32 Take = FMath::Min(K, Candidates.Num());
-		for (int32 n = 0; n < Take; ++n)
-		{
-			const int32 Idx = Candidates[n];
-			BurstCentroids.Add(WorldCentroid(Idx));
+			const FPharaonHullLeafCandidate* Candidate = Candidates.FindByPredicate(
+				[Idx](const FPharaonHullLeafCandidate& C) { return C.TransformIndex == Idx; });
+			if (!Candidate)
+			{
+				continue;
+			}
+			BurstCentroids.Add(Candidate->WorldCentroid);
 			Local[Idx].SetScale3D(FVector(KINDA_SMALL_NUMBER)); // collapse => hidden piece
 			HiddenChunks.Add(Idx);
+			UE_LOG(LogPharaon, Log,
+				TEXT("ENEMY HULL LEAF SELECTED index=%d center=%s size=%s"),
+				Idx, *Candidate->WorldCentroid.ToCompactString(), *Candidate->SizeCm.ToCompactString());
 		}
-		if (Take > 0)
+		if (Selected.Num() > 0)
 		{
 			HullGCComp->SetLocalRestTransforms(Local, /*bOnlyLeaves*/ false);
 			// A render-only GC (no physics proxy) has nothing driving its render

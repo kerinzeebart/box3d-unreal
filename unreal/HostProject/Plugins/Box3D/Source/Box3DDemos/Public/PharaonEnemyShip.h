@@ -9,6 +9,16 @@
 class UGeometryCollection;
 class UGeometryCollectionComponent;
 
+/** Pure selection input for one renderable Geometry Collection leaf. Bounds are
+ *  expressed in world centimetres so the selector is independent of GC scale. */
+struct FPharaonHullLeafCandidate
+{
+	int32 TransformIndex = INDEX_NONE;
+	FVector WorldCentroid = FVector::ZeroVector;
+	FVector SizeCm = FVector::ZeroVector;
+	bool bEligible = false;
+};
+
 /**
  * "Operation Pharaon" hostile man-o'-war — a Box3D-driven galleon that fights
  * back. It is a plain APharaonShipPawn subclass (same emergent hull, buoyancy,
@@ -115,6 +125,28 @@ public:
 	/** Total GC chunks hidden (blown off) so far. 0 without the GC asset. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Fracture")
 	int32 GetHiddenChunkCount() const { return HiddenChunks.Num(); }
+
+	/** Deterministically choose bounded leaves without touching the GC. Excludes
+	 *  ineligible, tiny and oversized geometry, then accepts nearest leaves while
+	 *  the cumulative largest-face area remains inside MaxTotalAreaCm2. */
+	static TArray<int32> SelectHullLeafCandidates(
+		const TArray<FPharaonHullLeafCandidate>& Candidates,
+		const FVector& WorldImpact, int32 MaxCount,
+		float MinLongestDimensionCm, float MaxLongestDimensionCm,
+		float MaxTotalAreaCm2);
+
+	/** Smallest longest-axis size accepted as a visible hull fragment. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture|Selection", meta = (ClampMin = "0"))
+	float MinHullChunkDimensionCm = 10.0f;
+
+	/** Largest longest-axis size a single hit may remove. Prevents a broad hull
+	 *  section from disappearing because its GC leaf happened to be nearest. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture|Selection", meta = (ClampMin = "1"))
+	float MaxHullChunkDimensionCm = 800.0f;
+
+	/** Maximum sum of each selected leaf's largest face area per hit (cm^2). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture|Selection", meta = (ClampMin = "1"))
+	float MaxHullChunkAreaPerHitCm2 = 300000.0f;
 
 protected:
 	virtual void BeginPlay() override;

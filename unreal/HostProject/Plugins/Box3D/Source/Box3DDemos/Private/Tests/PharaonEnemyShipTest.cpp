@@ -113,6 +113,42 @@ namespace
 	}
 }
 
+// Hull chunk selection must never collapse an arbitrary large section of the
+// render-only Geometry Collection. This pure test covers the live visibility
+// defect: invalid/hidden leaves, tiny slivers, oversized leaves, and candidates
+// that would exceed the per-hit visible-area budget are rejected before the
+// source GC is touched. Eligible leaves are selected nearest-first with their
+// transform index as the deterministic tie-break.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonHullLeafSelectionTest, "Box3D.Pharaon.HullLeafSelection", PharaonEnemyTestFlags)
+bool FPharaonHullLeafSelectionTest::RunTest(const FString& Parameters)
+{
+	TArray<FPharaonHullLeafCandidate> Candidates;
+	Candidates.Add({ 7, FVector(100.0, 0.0, 0.0), FVector(120.0, 40.0, 20.0), true });  // eligible, area 4800
+	Candidates.Add({ 3, FVector(100.0, 0.0, 0.0), FVector(100.0, 40.0, 20.0), true });  // eligible, area 4000; tie wins
+	Candidates.Add({ 9, FVector(10.0, 0.0, 0.0), FVector(900.0, 500.0, 300.0), true }); // oversized hull section
+	Candidates.Add({ 2, FVector(20.0, 0.0, 0.0), FVector(4.0, 3.0, 2.0), true });       // tiny sliver
+	Candidates.Add({ 1, FVector(5.0, 0.0, 0.0), FVector(80.0, 30.0, 15.0), false });   // hidden/ineligible
+	Candidates.Add({ 8, FVector(200.0, 0.0, 0.0), FVector(110.0, 40.0, 20.0), true }); // would exceed budget
+
+	const TArray<int32> Selected = APharaonEnemyShip::SelectHullLeafCandidates(
+		Candidates, FVector::ZeroVector, /*MaxCount*/ 3,
+		/*MinLongestDimensionCm*/ 10.0f, /*MaxLongestDimensionCm*/ 500.0f,
+		/*MaxTotalAreaCm2*/ 9000.0f);
+
+	bool bOk = true;
+	bOk &= TestEqual(TEXT("Only two leaves fit the visibility budget"), Selected.Num(), 2);
+	if (Selected.Num() == 2)
+	{
+		bOk &= TestEqual(TEXT("Stable tie-break selects lower transform index first"), Selected[0], 3);
+		bOk &= TestEqual(TEXT("Second eligible leaf selected"), Selected[1], 7);
+	}
+	bOk &= TestFalse(TEXT("Oversized leaf rejected"), Selected.Contains(9));
+	bOk &= TestFalse(TEXT("Tiny leaf rejected"), Selected.Contains(2));
+	bOk &= TestFalse(TEXT("Hidden leaf rejected"), Selected.Contains(1));
+	bOk &= TestFalse(TEXT("Area-budget overflow rejected"), Selected.Contains(8));
+	return bOk;
+}
+
 // Scripted battery volleys sink a hostile man-o'-war. A gunner hull anchored 30 m
 // off the enemy's beam fires aimed broadsides (re-firing as each side reloads)
 // into the enemy's waterline; within the sim-step budget the enemy's flooding
