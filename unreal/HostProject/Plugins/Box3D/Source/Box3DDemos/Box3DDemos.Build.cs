@@ -32,15 +32,14 @@ public class Box3DDemos : ModuleRules
 			"InputCore",
 			// Cosmetic followers of Box3D cannon and hull-impact events.
 			"Niagara",
-			// The hostile man-o'-war's hull is a fractured Geometry Collection
-			// (APharaonEnemyShip), mounted render-only on its Box3D body and
-			// blown apart chunk-by-chunk. UGeometryCollectionComponent lives in
-			// GeometryCollectionEngine (verified: UE 5.8 module .Build.cs); it
-			// transitively brings Chaos + FieldSystemEngine. Soft + pack-gated,
-			// so CI/HostProject never loads a GC.
+			// Compatibility-only fractured-hull presentation for APharaonEnemyShip;
+			// modular Box3D armor is the default production path. The opt-in GC is
+			// render-only, soft and pack-gated. UGeometryCollectionComponent lives
+			// in GeometryCollectionEngine (verified: UE 5.8 module .Build.cs), which
+			// transitively brings Chaos + FieldSystemEngine.
 			"GeometryCollectionEngine",
-			// Direct use of GeometryCollectionAlgo::GlobalMatrix when selecting
-			// renderable fracture leaves requires the owning Chaos module at link.
+			// Compatibility code directly uses GeometryCollectionAlgo::GlobalMatrix,
+			// which requires the owning Chaos module at link.
 			"Chaos"
 		});
 	}

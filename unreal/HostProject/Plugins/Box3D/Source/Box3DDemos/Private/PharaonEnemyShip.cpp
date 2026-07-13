@@ -41,8 +41,23 @@ APharaonEnemyShip::APharaonEnemyShip()
 void APharaonEnemyShip::BeginPlay()
 {
 	Super::BeginPlay();
-	HullArmor->InitializeArmor(this);
-	ApplyFracturedHullGC();
+	if (HullArmor)
+	{
+		HullArmor->InitializeArmor(this);
+	}
+	if (bUseGeometryCollectionFractureCompatibility)
+	{
+		ApplyFracturedHullGC();
+	}
+	else if (HullMesh)
+	{
+		HullMesh->SetVisibility(true);
+	}
+}
+
+int32 APharaonEnemyShip::GetDetachedArmorPanelCount() const
+{
+	return HullArmor ? HullArmor->GetDetachedPanelCount() : 0;
 }
 
 int32 APharaonEnemyShip::GetEngagementSide() const
@@ -264,6 +279,18 @@ void APharaonEnemyShip::ApplyFracturedHullGC()
 void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
 	const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS, AActor* ImpactActor)
 {
+	const bool bDirectCannonball = ImpactActor && ImpactActor->IsA<APharaonCannonball>();
+	if (bDirectCannonball && HullArmor)
+	{
+		const FVector ShipVelocity = (Body && Body->HasValidBody())
+			? Body->GetLinearVelocity() : FVector::ZeroVector;
+		const int32 Released = HullArmor->ApplyCannonImpact(
+			ImpactPoint, ImpactNormal, Tier, ImpactorVelCmS, ShipVelocity);
+		UE_LOG(LogPharaon, Log,
+			TEXT("ENEMY MODULAR ARMOR HIT - released %d, remaining %d (tier %d)"),
+			Released, HullArmor->GetAttachedPanelCount(), Tier);
+	}
+
 	// "Good hits make cargo fly off": a big (tier-3) breach on the enemy ejects one
 	// salvage cask from the deck near the impact, inheriting the ship's own way plus an
 	// up-kick, so the player can sail through and rearm. Deterministic (no RNG); the
@@ -280,6 +307,11 @@ void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVe
 		}
 	}
 
+	if (!bUseGeometryCollectionFractureCompatibility)
+	{
+		return;
+	}
+
 	// Bucket the hit by flooding compartment (deterministic pure ints; -1 before the
 	// hull bounds are derived — its own bucket, still consistent frame to frame).
 	int32 Comp = -1;
@@ -293,7 +325,6 @@ void APharaonEnemyShip::OnHullHitProcessed(const FVector& ImpactPoint, const FVe
 	// exactly ONCE per compartment (a released compartment never re-releases). The
 	// base HandleHullHit already booked the breach + flood + damage for this hit, so
 	// we do NOT re-book any of it here (no double-booking).
-	const bool bDirectCannonball = ImpactActor && ImpactActor->IsA<APharaonCannonball>();
 	const bool bTrigger = bDirectCannonball
 		|| (!ReleasedCompartments.Contains(Comp) && (Count >= 2 || Tier >= 3));
 	if (!bTrigger)
@@ -417,6 +448,12 @@ void APharaonEnemyShip::ReleaseHullChunksNear(const FVector& WorldImpact,
 
 void APharaonEnemyShip::DebugBlowChunks(int32 K)
 {
+	if (!bUseGeometryCollectionFractureCompatibility)
+	{
+		UE_LOG(LogPharaon, Warning,
+			TEXT("DEBUG: fractured-hull compatibility is disabled on %s"), *GetName());
+		return;
+	}
 	// Bow-ish impact point so successive invocations march recognizably down the
 	// hull as nearest-not-yet-hidden chunks are consumed.
 	const FVector Impact = GetActorTransform().TransformPosition(FVector(KeelHalfExtent.X * 0.6, 0.0, 0.0));

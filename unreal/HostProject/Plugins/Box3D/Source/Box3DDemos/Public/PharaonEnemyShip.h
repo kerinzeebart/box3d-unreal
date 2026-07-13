@@ -107,6 +107,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
 	TSoftObjectPtr<UGeometryCollection> FracturedHullGC;
 
+	/** Opt-in legacy fractured-hull presentation. Modular Box3D armor is the
+	 *  production path; this compatibility mode also mounts/releases GC leaves. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Fracture")
+	bool bUseGeometryCollectionFractureCompatibility = false;
+
 	/** Fallback switch: if a per-chunk hide were NOT available we would release
 	 *  chunks via a Chaos strain/field (cosmetic-only, no Box3D interaction). It is
 	 *  NOT needed — UE 5.8 exposes SetLocalRestTransforms, so the preferred path
@@ -164,13 +169,16 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon|Armor")
 	TObjectPtr<UPharaonHullArmorComponent> HullArmor;
 
+	/** Number of modular armor panels released from the hull so far. */
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Armor")
+	int32 GetDetachedArmorPanelCount() const;
+
 protected:
 	virtual void BeginPlay() override;
 
-	/** Per-compartment hit accumulation + chunk blow-off. On the 2nd hit in a
-	 *  compartment (or immediately on a tier-3), release the K nearest chunks
-	 *  (K = 2/3/4 by tier), ONCE per compartment. Breach/flood/damage were already
-	 *  booked by the base HandleHullHit — this hook does NOT re-book them. */
+	/** Cannonball hits damage modular armor. When legacy GC compatibility is
+	 *  enabled, also retains its per-compartment chunk-release behavior.
+	 *  Breach/flood/damage were already booked by the base HandleHullHit. */
 	virtual void OnHullHitProcessed(const FVector& ImpactPoint, const FVector& BodyLocalPointCm,
 		const FVector& ImpactNormal, int32 Tier, const FVector& ImpactorVelCmS, AActor* ImpactActor) override;
 

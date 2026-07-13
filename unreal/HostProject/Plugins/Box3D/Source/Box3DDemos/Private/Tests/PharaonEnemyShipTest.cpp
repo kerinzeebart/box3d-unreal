@@ -439,69 +439,67 @@ bool FPharaonEnemyFiresAbeamTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
-// Two cannonball hits in the SAME flooding compartment blow fractured hull chunks
-// off the enemy man-o'-war. The first hit only books its breach; the second (same
-// compartment) trips the chunk blow-off EXACTLY ONCE — a matching Box3D HeavyDebris
-// burst fires and the flooding breaches are recorded. A third hit in that
-// compartment does NOT re-release (idempotent per compartment). Headless: no GC
-// asset, so this exercises the accumulator + debris/breach/damage bookkeeping side
-// of the pipeline; the GC-visual chunk-hide is pack-gated and not headless-testable.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonSecondHitBlowsChunksTest, "Box3D.Pharaon.SecondHitBlowsHullChunks", PharaonEnemyTestFlags)
-bool FPharaonSecondHitBlowsChunksTest::RunTest(const FString& Parameters)
+// Real cannonball identity routes accepted hull hits through modular armor. Upper
+// panels release on the first light hit, lower panels on the second light hit, and
+// tier-three damage releases lower panels immediately. A non-cannon structural hit
+// still books the shared breach path but must not consume armor health.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonCannonHitsDetachArmorTest,
+	"Box3D.Pharaon.CannonHitsDetachModularArmor", PharaonEnemyTestFlags)
+bool FPharaonCannonHitsDetachArmorTest::RunTest(const FString& Parameters)
 {
-	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonChunkBlowoff"));
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonCannonArmor"));
 	bool bOk = true;
 	{
 		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
 		if (!TestNotNull(TEXT("Subsystem"), Sub)) { TearDownEnemyWorld(World); return false; }
 
-		APharaonEnemyShip* Enemy = SpawnEnemy(World, FVector(0, 0, 60.0), 0.0f);
-		if (!TestNotNull(TEXT("Enemy"), Enemy) || !TestNotNull(TEXT("Flooding"), Enemy->Flooding.Get())
-			|| !TestNotNull(TEXT("HeavyDebris"), Enemy->HeavyDebris.Get()))
+		APharaonEnemyShip* UpperEnemy = SpawnEnemy(World, FVector(0, 0, 60.0), 0.0f);
+		APharaonEnemyShip* LowerEnemy = SpawnEnemy(World, FVector(12000, 0, 60.0), 0.0f);
+		APharaonEnemyShip* HeavyEnemy = SpawnEnemy(World, FVector(24000, 0, 60.0), 0.0f);
+		APharaonCannonball* Ball = World->SpawnActor<APharaonCannonball>();
+		if (!TestNotNull(TEXT("Upper enemy"), UpperEnemy)
+			|| !TestNotNull(TEXT("Lower enemy"), LowerEnemy)
+			|| !TestNotNull(TEXT("Heavy enemy"), HeavyEnemy)
+			|| !TestNotNull(TEXT("Cannonball"), Ball))
 		{
 			TearDownEnemyWorld(World);
 			return false;
 		}
-		Enemy->bHasWaypoint = false; // hold station; only the hull-hit pipeline is under test
+		for (APharaonEnemyShip* Enemy : { UpperEnemy, LowerEnemy, HeavyEnemy })
+		{
+			Enemy->bHasWaypoint = false;
+		}
 
-		// Isolate the chunk-release HeavyDebris burst: zero the normal breach path's
-		// own tiered heavy counts, so any active heavy chunk comes ONLY from a blow-off.
-		Enemy->HeavyDebrisSmall = 0;
-		Enemy->HeavyDebrisMedium = 0;
-		Enemy->HeavyDebrisLarge = 0;
-
-		// Settle so the flooding bounds/compartments are derived before we bucket hits.
-		for (int32 i = 0; i < 120; ++i) { Enemy->UpdateSail(DT); Sub->Tick(DT); }
-
-		// A hull point amidships, below deck (not inside any sail proxy). The SAME
-		// world point twice => the same flooding compartment.
-		const FVector LocalImpact(0.0, 400.0, -200.0);
-		const FVector WorldImpact = Enemy->GetActorTransform().TransformPosition(LocalImpact);
+		// Establish valid bodies and the exact fixed-step pose used by armor routing.
+		for (int32 i = 0; i < 2; ++i) { Sub->Tick(DT); }
 		const FVector Normal(0.0, -1.0, 0.0);
-		const float MediumSpeed = Enemy->BreachSpeedMedium + 100.0f; // tier 2 => K = 3
-		const int32 Comp = Enemy->Flooding->GetCompartmentForLocalPoint(LocalImpact);
 
-		bOk &= TestEqual(TEXT("No chunk release before any hit"), Enemy->GetChunkReleaseCount(), 0);
+		const FVector UpperLocal(0.0, UpperEnemy->KeelHalfExtent.Y, UpperEnemy->KeelHalfExtent.Z * 0.5);
+		const FVector UpperImpact = UpperEnemy->Body->GetCurrentFixedStepTransform().TransformPosition(UpperLocal);
+		const int32 UpperBefore = UpperEnemy->GetDetachedArmorPanelCount();
+		UpperEnemy->HandleHullHit(Ball, UpperImpact, Normal, UpperEnemy->BreachSpeedSmall + 100.0f);
+		bOk &= TestEqual(TEXT("Direct cannon hit detaches upper armor immediately"),
+			UpperEnemy->GetDetachedArmorPanelCount(), UpperBefore + 1);
+		bOk &= TestTrue(TEXT("Static hull remains visible"), UpperEnemy->HullMesh->IsVisible());
 
-		// Hit 1: books a breach + damage, but chunks do NOT blow yet (first hit).
-		Enemy->HandleHullHit(nullptr, WorldImpact, Normal, MediumSpeed);
-		bOk &= TestEqual(TEXT("One breach booked after hit 1"), Enemy->GetHullBreachCount(), 1);
-		bOk &= TestEqual(TEXT("Compartment tallied one hit"), Enemy->GetCompartmentHitCount(Comp), 1);
-		bOk &= TestEqual(TEXT("No chunk release on the FIRST hit"), Enemy->GetChunkReleaseCount(), 0);
-		bOk &= TestEqual(TEXT("No heavy debris from the normal path (zeroed)"), Enemy->HeavyDebris->GetActiveCount(), 0);
+		const FVector LowerLocal(0.0, LowerEnemy->KeelHalfExtent.Y, -LowerEnemy->KeelHalfExtent.Z * 0.5);
+		const FVector LowerImpact = LowerEnemy->Body->GetCurrentFixedStepTransform().TransformPosition(LowerLocal);
+		LowerEnemy->HandleHullHit(nullptr, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
+		bOk &= TestEqual(TEXT("Non-cannon hit does not consume lower armor"),
+			LowerEnemy->GetDetachedArmorPanelCount(), 0);
+		LowerEnemy->HandleHullHit(Ball, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
+		bOk &= TestEqual(TEXT("First light cannon hit loosens lower armor"),
+			LowerEnemy->GetDetachedArmorPanelCount(), 0);
+		LowerEnemy->HandleHullHit(Ball, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
+		bOk &= TestEqual(TEXT("Second light cannon hit detaches lower armor"),
+			LowerEnemy->GetDetachedArmorPanelCount(), 1);
 
-		// Hit 2 (same compartment): chunks blow off EXACTLY ONCE + a heavy-debris burst.
-		Enemy->HandleHullHit(nullptr, WorldImpact, Normal, MediumSpeed);
-		bOk &= TestEqual(TEXT("Two breaches booked after hit 2"), Enemy->GetHullBreachCount(), 2);
-		bOk &= TestEqual(TEXT("Chunk release fired exactly once"), Enemy->GetChunkReleaseCount(), 1);
-		bOk &= TestTrue(FString::Printf(TEXT("HeavyDebris burst on blow-off (active=%d)"), Enemy->HeavyDebris->GetActiveCount()),
-			Enemy->HeavyDebris->GetActiveCount() > 0);
-		bOk &= TestTrue(FString::Printf(TEXT("Flooding recorded breaches (%d)"), Enemy->Flooding->GetBreaches().Num()),
-			Enemy->Flooding->GetBreaches().Num() >= 2);
-
-		// Hit 3 (same compartment): STILL exactly one release (idempotent per compartment).
-		Enemy->HandleHullHit(nullptr, WorldImpact, Normal, MediumSpeed);
-		bOk &= TestEqual(TEXT("Chunk release stays one per compartment"), Enemy->GetChunkReleaseCount(), 1);
+		const FVector HeavyLocal(0.0, HeavyEnemy->KeelHalfExtent.Y, -HeavyEnemy->KeelHalfExtent.Z * 0.5);
+		const FVector HeavyImpact = HeavyEnemy->Body->GetCurrentFixedStepTransform().TransformPosition(HeavyLocal);
+		const int32 HeavyBefore = HeavyEnemy->GetDetachedArmorPanelCount();
+		HeavyEnemy->HandleHullHit(Ball, HeavyImpact, Normal, HeavyEnemy->BreachSpeedLarge + 100.0f);
+		bOk &= TestTrue(TEXT("Tier-three cannon hit detaches lower armor immediately"),
+			HeavyEnemy->GetDetachedArmorPanelCount() > HeavyBefore);
 	}
 	TearDownEnemyWorld(World);
 	return bOk;
