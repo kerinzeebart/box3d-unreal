@@ -25,6 +25,7 @@ APharaonGameMode::APharaonGameMode()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	BoatClass = APharaonAttackBoat::StaticClass();
+	EnemyShipClass = APharaonEnemyShip::StaticClass();
 
 	// Drop-in playable: as a map's game mode this spawns the Monte Cristo at the
 	// PlayerStart, already possessed — an empty map with water becomes the game.
@@ -47,6 +48,7 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 	StateTimer = 0.0f;
 	ShipCapsizeTimer = 0.0f;
 	ActiveBoats.Reset();
+	ActiveEnemyShips.Reset();
 
 	if (Ship)
 	{
@@ -62,6 +64,7 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 		// the persistent movement the player reported — is deleted entirely. The shake
 		// classes stay compiled but dormant for a later camera-system pass.
 	}
+	EnsureLargeEnemyFleet();
 	bMissionActive = true;
 
 	// Bring up the player's combat HUD (no-op headless / with no local player).
@@ -246,7 +249,7 @@ void APharaonGameMode::SpawnWave(int32 WaveNumber)
 		return;
 	}
 
-	const int32 WaveSize = 2 + WaveNumber;             // escalate each wave
+	const int32 WaveSize = GetWaveSize(WaveNumber);
 	const FVector ShipLoc = Ship->GetActorLocation();
 	UClass* SpawnClass = BoatClass ? *BoatClass : APharaonAttackBoat::StaticClass();
 
@@ -279,6 +282,72 @@ void APharaonGameMode::SpawnWave(int32 WaveNumber)
 		WaveNumber, ActiveBoats.Num(), SpawnRadius / 100.0f);
 }
 
+void APharaonGameMode::EnsureLargeEnemyFleet()
+{
+	ActiveEnemyShips.Reset();
+	UWorld* World = GetWorld();
+	if (!World || !Ship || LargeEnemyTargetCount <= 0)
+	{
+		return;
+	}
+
+	const int32 TargetCount = FMath::Clamp(LargeEnemyTargetCount, 0, 8);
+	for (TActorIterator<APharaonEnemyShip> It(World); It && ActiveEnemyShips.Num() < TargetCount; ++It)
+	{
+		APharaonEnemyShip* Enemy = *It;
+		if (IsValid(Enemy) && Enemy != Ship)
+		{
+			ActiveEnemyShips.Add(Enemy);
+		}
+	}
+
+	const FVector ShipLoc = Ship->GetActorLocation();
+	UClass* SpawnClass = EnemyShipClass ? *EnemyShipClass : APharaonEnemyShip::StaticClass();
+	while (ActiveEnemyShips.Num() < TargetCount)
+	{
+		const int32 FleetIndex = ActiveEnemyShips.Num();
+		const double Angle = 2.0 * PI * double(FleetIndex) / double(FMath::Max(TargetCount, 1));
+		const FVector Radial(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+		const FVector SpawnLoc = ShipLoc + Radial * LargeEnemySpawnRadius;
+		const FTransform Xf((-Radial).Rotation(), FVector(SpawnLoc.X, SpawnLoc.Y, WaterLevelZ));
+		APharaonEnemyShip* Enemy = World->SpawnActorDeferred<APharaonEnemyShip>(SpawnClass, Xf);
+		if (!Enemy)
+		{
+			break;
+		}
+		Enemy->WaterLevelZ = WaterLevelZ;
+		Enemy->FluidDensity = FluidDensity;
+		Enemy->FinishSpawning(Xf);
+		ActiveEnemyShips.Add(Enemy);
+	}
+
+	for (int32 FleetIndex = 0; FleetIndex < ActiveEnemyShips.Num(); ++FleetIndex)
+	{
+		APharaonEnemyShip* Enemy = ActiveEnemyShips[FleetIndex];
+		if (!IsValid(Enemy))
+		{
+			continue;
+		}
+		FVector Radial = Enemy->GetActorLocation() - ShipLoc;
+		Radial.Z = 0.0;
+		Radial = Radial.GetSafeNormal();
+		if (Radial.IsNearlyZero())
+		{
+			const double Angle = 2.0 * PI * double(FleetIndex) / double(FMath::Max(TargetCount, 1));
+			Radial = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+		}
+		const FVector Tangent(-Radial.Y, Radial.X, 0.0);
+		const float Side = (FleetIndex % 2 == 0) ? 1.0f : -1.0f;
+		Enemy->TargetActor = Ship;
+		Enemy->bHasWaypoint = true;
+		Enemy->WaypointWorld = ShipLoc + Tangent * (LargeEnemyBroadsideOffset * Side);
+		RegisterEnemyShip(Enemy);
+	}
+
+	UE_LOG(LogPharaon, Warning, TEXT("MONTE CRISTO RADAR: %d LARGE HOSTILE SHIPS ACTIVE"),
+		GetLargeEnemyCount());
+}
+
 int32 APharaonGameMode::GetLiveHostileCount() const
 {
 	int32 Live = 0;
@@ -288,6 +357,16 @@ int32 APharaonGameMode::GetLiveHostileCount() const
 		{
 			++Live;
 		}
+	}
+	return Live;
+}
+
+int32 APharaonGameMode::GetLargeEnemyCount() const
+{
+	int32 Live = 0;
+	for (const TObjectPtr<APharaonEnemyShip>& Enemy : ActiveEnemyShips)
+	{
+		Live += IsValid(Enemy) ? 1 : 0;
 	}
 	return Live;
 }

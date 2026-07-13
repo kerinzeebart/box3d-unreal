@@ -26,6 +26,7 @@
 #include "Camera/CameraComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/WorldSettings.h"
 
@@ -140,6 +141,66 @@ bool FPharaonInfiniteAmmoPlayerOnlyTest::RunTest(const FString& Parameters)
 		bOk &= TestEqual(TEXT("Player magazine does not decrement"), Player->Resources->GetAmmo(), PlayerAmmo);
 		bOk &= TestTrue(TEXT("Enemy consumption succeeds"), Enemy->Resources->TryConsumeAmmo(3));
 		bOk &= TestEqual(TEXT("Enemy magazine decrements"), Enemy->Resources->GetAmmo(), EnemyAmmo - 3);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
+// The director adopts authored man-o'-wars before spawning the missing fleet,
+// while skiff waves use the escalated 5/7/9 cadence. Large enemies stay outside
+// the skiff completion count but all target the defended player ship.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonMixedEnemyPopulationTest,
+	"Box3D.Pharaon.MixedEnemyPopulation", PharaonGameplayTestFlags)
+bool FPharaonMixedEnemyPopulationTest::RunTest(const FString& Parameters)
+{
+	bool bOk = true;
+	bOk &= TestEqual(TEXT("Wave 1 has five skiffs"), APharaonGameMode::GetWaveSize(1), 5);
+	bOk &= TestEqual(TEXT("Wave 2 has seven skiffs"), APharaonGameMode::GetWaveSize(2), 7);
+	bOk &= TestEqual(TEXT("Wave 3 has nine skiffs"), APharaonGameMode::GetWaveSize(3), 9);
+
+	UWorld* World = MakePlayWorld(TEXT("PharaonMixedEnemies"));
+	{
+		APharaonShipPawn* Player = SpawnShip(World, FVector(0.0, 0.0, 60.0), 0.0f);
+		const FTransform AuthoredXf(FQuat::Identity, FVector(0.0, 8000.0, 60.0));
+		APharaonEnemyShip* AuthoredEnemy = World->SpawnActorDeferred<APharaonEnemyShip>(
+			APharaonEnemyShip::StaticClass(), AuthoredXf);
+		if (AuthoredEnemy)
+		{
+			AuthoredEnemy->WaterLevelZ = 0.0f;
+			AuthoredEnemy->FinishSpawning(AuthoredXf);
+		}
+		APharaonGameMode* Director = World->SpawnActor<APharaonGameMode>();
+		if (!TestNotNull(TEXT("Player"), Player) || !TestNotNull(TEXT("Authored enemy"), AuthoredEnemy)
+			|| !TestNotNull(TEXT("Director"), Director))
+		{
+			TearDownWorld(World);
+			return false;
+		}
+
+		Director->PatrolDuration = 0.0f;
+		Director->BeginMission(Player);
+		bOk &= TestEqual(TEXT("Director maintains two large enemies"), Director->GetLargeEnemyCount(), 2);
+
+		int32 LargeEnemyActors = 0;
+		bool bAdoptedAuthored = false;
+		for (TActorIterator<APharaonEnemyShip> It(World); It; ++It)
+		{
+			++LargeEnemyActors;
+			bAdoptedAuthored |= (*It == AuthoredEnemy);
+			bOk &= TestEqual(TEXT("Large enemy targets player"), It->TargetActor.Get(), static_cast<AActor*>(Player));
+			bOk &= TestFalse(TEXT("Large enemy ammo remains finite"), It->Resources->IsAmmoInfinite());
+		}
+		bOk &= TestEqual(TEXT("Exactly two large enemy actors exist"), LargeEnemyActors, 2);
+		bOk &= TestTrue(TEXT("Authored enemy was adopted"), bAdoptedAuthored);
+
+		Director->UpdateWaves(DT);
+		int32 Skiffs = 0;
+		for (TActorIterator<APharaonAttackBoat> It(World); It; ++It)
+		{
+			++Skiffs;
+		}
+		bOk &= TestEqual(TEXT("First live wave spawned five skiffs"), Skiffs, 5);
+		bOk &= TestEqual(TEXT("Skiff hostile count excludes large enemies"), Director->GetLiveHostileCount(), 5);
 	}
 	TearDownWorld(World);
 	return bOk;

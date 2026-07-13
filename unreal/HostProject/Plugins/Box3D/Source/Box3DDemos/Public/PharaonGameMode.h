@@ -94,6 +94,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission")
 	TSubclassOf<APharaonAttackBoat> BoatClass;
 
+	/** Class used to fill out the persistent large-enemy fleet. Existing level
+	 *  instances are adopted before this class is spawned. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission")
+	TSubclassOf<APharaonEnemyShip> EnemyShipClass;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission", meta = (ClampMin = "0", ClampMax = "8"))
+	int32 LargeEnemyTargetCount = 2;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission", meta = (ClampMin = "0"))
+	float LargeEnemySpawnRadius = 8500.0f;
+
+	/** Offset of each man-o'-war's approach waypoint from the player. Opposite
+	 *  tangents encourage crossing broadside passes instead of direct ramming. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission", meta = (ClampMin = "0"))
+	float LargeEnemyBroadsideOffset = 4500.0f;
+
 	/** Water plane the skiffs spawn on, world Z (cm). Defaults from the ship. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Mission")
 	float WaterLevelZ = 0.0f;
@@ -158,6 +174,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Mission")
 	int32 GetLiveHostileCount() const;
 
+	/** Escalating skiff count: waves 1/2/3 contain 5/7/9 boats. */
+	static int32 GetWaveSize(int32 WaveNumber)
+	{
+		return 3 + 2 * FMath::Max(1, WaveNumber);
+	}
+
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Mission")
+	int32 GetLargeEnemyCount() const;
+
 	/** The combat HUD widget created for the local player, if any. */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|HUD")
 	UPharaonCombatHUDWidget* GetCombatHUD() const { return CombatHUD; }
@@ -170,6 +195,7 @@ public:
 private:
 	void EnterState(EPharaonMissionState NewState);
 	void SpawnWave(int32 WaveNumber);
+	void EnsureLargeEnemyFleet();
 
 	/** Create the combat HUD for the local player controller and bind the own-ship
 	 *  event feed. No-op with no local player controller (headless tests / a
@@ -194,6 +220,9 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<APharaonAttackBoat>> ActiveBoats;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<APharaonEnemyShip>> ActiveEnemyShips;
 
 	FTimerHandle SlowMoTimerHandle;
 
