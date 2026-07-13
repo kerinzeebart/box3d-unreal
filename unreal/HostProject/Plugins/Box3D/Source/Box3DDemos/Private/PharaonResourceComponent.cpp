@@ -105,6 +105,10 @@ void UPharaonResourceComponent::UpdateResources(float DeltaSeconds, float Collec
 			{
 				Ammo = FMath::Min(AmmoCapacity, Ammo + Whole);
 				RestockRemainder -= Whole;
+				if (Ammo > 0)
+				{
+					bAmmoDryFired = false;
+				}
 			}
 		}
 		// Re-arm the warnings once we're comfortably fuelled again.
@@ -157,7 +161,11 @@ bool UPharaonResourceComponent::TryConsumeAmmo(int32 Rounds)
 	}
 	if (Ammo < Rounds)
 	{
-		UE_LOG(LogPharaon, Warning, TEXT("PHARAON-1 GUNS DRY - NO ROUNDS ABOARD, RTB TO REARM"));
+		if (!bAmmoDryFired)
+		{
+			bAmmoDryFired = true;
+			UE_LOG(LogPharaon, Warning, TEXT("PHARAON-1 GUNS DRY - NO ROUNDS ABOARD, RTB TO REARM"));
+		}
 		return false;
 	}
 	Ammo -= Rounds;
@@ -180,6 +188,10 @@ void UPharaonResourceComponent::SetFuel(float NewFuel)
 void UPharaonResourceComponent::SetAmmo(int32 NewAmmo)
 {
 	Ammo = FMath::Clamp(NewAmmo, 0, AmmoCapacity);
+	if (Ammo > 0)
+	{
+		bAmmoDryFired = false;
+	}
 }
 
 void UPharaonResourceComponent::SetHelipadContact(bool bInContact)

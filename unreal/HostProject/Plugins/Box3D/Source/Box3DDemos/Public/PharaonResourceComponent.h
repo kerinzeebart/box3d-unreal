@@ -174,5 +174,6 @@ private:
 
 	bool bFuelLowFired = false;
 	bool bFuelEmptyFired = false;
+	bool bAmmoDryFired = false;
 	float RestockRemainder = 0.0f; // fractional ammo carried between frames
 };

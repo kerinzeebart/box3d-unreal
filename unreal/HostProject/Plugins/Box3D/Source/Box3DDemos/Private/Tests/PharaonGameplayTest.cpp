@@ -150,6 +150,29 @@ bool FPharaonInfiniteAmmoPlayerOnlyTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// A dry finite magazine reports once instead of flooding the log every AI tick.
+// Restoring rounds rearms the warning for the next transition to empty.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonAmmoDryWarningEdgeTest,
+	"Box3D.Pharaon.AmmoDryWarningIsEdgeTriggered", PharaonGameplayTestFlags)
+bool FPharaonAmmoDryWarningEdgeTest::RunTest(const FString& Parameters)
+{
+	UPharaonResourceComponent* Resources = NewObject<UPharaonResourceComponent>();
+	if (!TestNotNull(TEXT("Resources"), Resources))
+	{
+		return false;
+	}
+
+	AddExpectedError(TEXT("PHARAON-1 GUNS DRY"),
+		EAutomationExpectedErrorFlags::Contains, 2);
+	Resources->SetAmmo(0);
+	TestFalse(TEXT("First dry trigger is rejected"), Resources->TryConsumeAmmo(1));
+	TestFalse(TEXT("Repeated dry trigger is rejected without another warning"), Resources->TryConsumeAmmo(1));
+	Resources->SetAmmo(1);
+	TestTrue(TEXT("Restored round can be consumed"), Resources->TryConsumeAmmo(1));
+	TestFalse(TEXT("New dry transition is rejected and warns again"), Resources->TryConsumeAmmo(1));
+	return true;
+}
+
 // The director adopts authored man-o'-wars before spawning the missing fleet,
 // while skiff waves use the escalated 5/7/9 cadence. Large enemies stay outside
 // the skiff completion count but all target the defended player ship.
