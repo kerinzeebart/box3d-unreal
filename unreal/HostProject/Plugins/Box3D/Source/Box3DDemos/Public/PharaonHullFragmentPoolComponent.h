@@ -23,6 +23,10 @@ struct FPharaonHullFragmentActivation
 	FVector WorldSizeCm = FVector::ZeroVector;
 	FTransform SourceComponentTransform = FTransform::Identity;
 	FVector InitialLinearVelocityCmS = FVector::ZeroVector;
+	FVector ImpactPoint = FVector::ZeroVector;
+	FVector ImpactNormal = FVector::UpVector;
+	FVector ShipVelocityCmS = FVector::ZeroVector;
+	int32 Tier = 1;
 };
 
 /**
@@ -53,14 +57,26 @@ public:
 	static float EvaluateWaterloggedBuoyancyScale(
 		double FirstImmersedSimTime, double SimTimeSeconds, float DelaySeconds,
 		float DurationSeconds, float FounderedScale);
+	static FVector ComputeProxyHalfExtent(
+		FVector WorldSizeCm, FVector MinHalfExtentCm, FVector MaxHalfExtentCm);
+	static FVector ComputeLaunchVelocity(const FPharaonHullFragmentActivation& Activation);
+	static bool ShouldReclaim(
+		double ActivationTime, double SimTime, double Z, double SurfaceZ,
+		float MaxLifetime, float CleanupDepth);
+	static bool HasAvailableSlot(int32 ActiveCount, int32 Capacity)
+	{
+		return Capacity > 0 && ActiveCount >= 0 && ActiveCount < Capacity;
+	}
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture", meta = (ClampMin = "1", ClampMax = "64"))
 	int32 PoolSize = 24;
 
-	/** Fixed Box3D proxy used by every visual leaf. The render geometry remains exact;
-	 *  this bounded proxy avoids rebuilding Box3D shapes during combat. */
+	/** Per-axis clamps applied after deriving a proxy from half the GC leaf bounds. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture")
-	FVector PhysicsHalfExtentCm = FVector(100.0, 35.0, 18.0);
+	FVector MinPhysicsHalfExtentCm = FVector(8.0, 8.0, 5.0);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture")
+	FVector MaxPhysicsHalfExtentCm = FVector(180.0, 90.0, 45.0);
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture", meta = (ClampMin = "1"))
 	float WoodDensityKgM3 = 520.0f;
@@ -80,13 +96,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture|Waterlogging", meta = (ClampMin = "0", ClampMax = "1"))
 	float FounderedBuoyancyScale = 0.15f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture|Cleanup", meta = (ClampMin = "1"))
+	float MaxFragmentLifetimeSeconds = 40.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture|Cleanup", meta = (ClampMin = "1"))
+	float CleanupDepthCm = 700.0f;
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
 	void HandlePostStep(UBox3DWorldSubsystem& InSubsystem, int64 StepIndex);
-	FVector ParkLocation() const { return FVector(0.0, 0.0, -100000.0); }
+	void ReclaimSlot(int32 SlotIndex);
 
 	UPROPERTY(Transient)
 	TObjectPtr<UGeometryCollection> Collection;
@@ -106,7 +128,9 @@ private:
 	TArray<FTransform> OriginalLocalTransforms;
 	TArray<bool> ActiveSlots;
 	TArray<double> FirstImmersedSimTimes;
+	TArray<double> ActivationSimTimes;
 	TArray<float> ResolvedWaterlogDurations;
 	TArray<float> FragmentBuoyancyScales;
+	TArray<FVector> FragmentHalfExtents;
 	FDelegateHandle PostStepHandle;
 };

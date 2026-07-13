@@ -193,6 +193,57 @@ bool FPharaonHullFragmentWaterloggingTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonHullFragmentPhysicsPolicyTest,
+	"Box3D.Pharaon.HullFragmentPhysicsPolicy", PharaonEnemyTestFlags)
+bool FPharaonHullFragmentPhysicsPolicyTest::RunTest(const FString& Parameters)
+{
+	bool bOk = true;
+	const FVector MinHalfExtent(8.0, 8.0, 5.0);
+	const FVector MaxHalfExtent(180.0, 90.0, 45.0);
+
+	bOk &= TestTrue(TEXT("Leaf proxy uses half of the measured GC bounds"),
+		UPharaonHullFragmentPoolComponent::ComputeProxyHalfExtent(
+			FVector(120.0, 40.0, 20.0), MinHalfExtent, MaxHalfExtent)
+			.Equals(FVector(60.0, 20.0, 10.0)));
+	bOk &= TestTrue(TEXT("Tiny leaf proxy clamps to the collision minimum"),
+		UPharaonHullFragmentPoolComponent::ComputeProxyHalfExtent(
+			FVector(2.0, 4.0, 6.0), MinHalfExtent, MaxHalfExtent)
+			.Equals(MinHalfExtent));
+	bOk &= TestTrue(TEXT("Huge leaf proxy clamps to the collision maximum"),
+		UPharaonHullFragmentPoolComponent::ComputeProxyHalfExtent(
+			FVector(1000.0, 1000.0, 1000.0), MinHalfExtent, MaxHalfExtent)
+			.Equals(MaxHalfExtent));
+
+	FPharaonHullFragmentActivation LowTier;
+	LowTier.WorldCentroid = FVector(100.0, 0.0, 20.0);
+	LowTier.ImpactPoint = FVector::ZeroVector;
+	LowTier.ImpactNormal = FVector(1.0, 0.0, 0.0);
+	LowTier.InitialLinearVelocityCmS = FVector(300.0, 0.0, 0.0);
+	LowTier.ShipVelocityCmS = FVector(40.0, 25.0, 0.0);
+	LowTier.Tier = 1;
+	FPharaonHullFragmentActivation HighTier = LowTier;
+	HighTier.Tier = 3;
+
+	const FVector LowVelocity = UPharaonHullFragmentPoolComponent::ComputeLaunchVelocity(LowTier);
+	const FVector HighVelocity = UPharaonHullFragmentPoolComponent::ComputeLaunchVelocity(HighTier);
+	bOk &= TestTrue(TEXT("Fragment inherits the moving ship velocity"), LowVelocity.Y >= LowTier.ShipVelocityCmS.Y);
+	bOk &= TestTrue(TEXT("Fragment launches away from the impact"),
+		FVector::DotProduct(LowVelocity - LowTier.ShipVelocityCmS, FVector::ForwardVector) > 0.0);
+	bOk &= TestTrue(TEXT("Higher damage tiers add more vertical lift"), HighVelocity.Z > LowVelocity.Z);
+
+	bOk &= TestFalse(TEXT("Live shallow fragment is retained"),
+		UPharaonHullFragmentPoolComponent::ShouldReclaim(10.0, 20.0, -50.0, 0.0, 30.0f, 500.0f));
+	bOk &= TestTrue(TEXT("Fragment is reclaimed after its maximum lifetime"),
+		UPharaonHullFragmentPoolComponent::ShouldReclaim(10.0, 41.0, -50.0, 0.0, 30.0f, 500.0f));
+	bOk &= TestTrue(TEXT("Deeply sunk fragment is reclaimed before timeout"),
+		UPharaonHullFragmentPoolComponent::ShouldReclaim(10.0, 20.0, -501.0, 0.0, 30.0f, 500.0f));
+	bOk &= TestTrue(TEXT("Last free logical slot admits a fragment"),
+		UPharaonHullFragmentPoolComponent::HasAvailableSlot(23, 24));
+	bOk &= TestFalse(TEXT("Full logical pool rejects another fragment"),
+		UPharaonHullFragmentPoolComponent::HasAvailableSlot(24, 24));
+	return bOk;
+}
+
 // Scripted battery volleys sink a hostile man-o'-war. A gunner hull anchored 30 m
 // off the enemy's beam fires aimed broadsides (re-firing as each side reloads)
 // into the enemy's waterline; within the sim-step budget the enemy's flooding

@@ -12,10 +12,6 @@
 #include "GeometryCollection/GeometryCollectionObject.h"
 #include "Kismet/GameplayStatics.h"
 
-THIRD_PARTY_INCLUDES_START
-#include "box3d/box3d.h"
-THIRD_PARTY_INCLUDES_END
-
 UPharaonHullFragmentPoolComponent::UPharaonHullFragmentPoolComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
@@ -37,7 +33,7 @@ void UPharaonHullFragmentPoolComponent::BeginPlay()
 
 bool UPharaonHullFragmentPoolComponent::InitializePool(UGeometryCollection* RestCollection)
 {
-	if (Collection && FragmentActors.Num() > 0)
+	if (Collection && ActiveSlots.Num() > 0)
 	{
 		return Collection == RestCollection;
 	}
@@ -47,92 +43,42 @@ bool UPharaonHullFragmentPoolComponent::InitializePool(UGeometryCollection* Rest
 		return false;
 	}
 
+	UGeometryCollectionComponent* TemplateVisual = NewObject<UGeometryCollectionComponent>(
+		GetOwner(), NAME_None, RF_Transient);
+	if (!TemplateVisual)
+	{
+		return false;
+	}
+	TemplateVisual->SetRestCollection(RestCollection);
+	TemplateVisual->SetSimulatePhysics(false);
+	TemplateVisual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	TemplateVisual->RegisterComponent();
+	OriginalLocalTransforms = TemplateVisual->GetLocalRestTransforms();
+	TemplateVisual->DestroyComponent();
+	if (OriginalLocalTransforms.Num() == 0)
+	{
+		return false;
+	}
+
 	Collection = RestCollection;
 	const int32 Desired = FMath::Clamp(PoolSize, 1, 64);
-	FragmentActors.Reserve(Desired);
-	FragmentVisuals.Reserve(Desired);
-	FragmentBuoyancies.Reserve(Desired);
-	ActiveSlots.Reserve(Desired);
-	FirstImmersedSimTimes.Reserve(Desired);
-	ResolvedWaterlogDurations.Reserve(Desired);
-	FragmentBuoyancyScales.Reserve(Desired);
-
+	FragmentActors.SetNum(Desired);
+	FragmentVisuals.SetNum(Desired);
+	FragmentBuoyancies.SetNum(Desired);
+	ActiveSlots.Init(false, Desired);
+	FirstImmersedSimTimes.Init(-1.0, Desired);
+	ActivationSimTimes.Init(-1.0, Desired);
+	ResolvedWaterlogDurations.SetNum(Desired);
+	FragmentBuoyancyScales.Init(1.0f, Desired);
+	FragmentHalfExtents.Init(FVector::ZeroVector, Desired);
 	for (int32 SlotIndex = 0; SlotIndex < Desired; ++SlotIndex)
 	{
-		const FTransform ParkTransform(ParkLocation());
-		ABox3DBodyActor* Fragment = World->SpawnActorDeferred<ABox3DBodyActor>(
-			ABox3DBodyActor::StaticClass(), ParkTransform, GetOwner(), nullptr,
-			ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-		if (!Fragment)
-		{
-			break;
-		}
-
-		UBox3DBodyComponent* Body = Fragment->GetBodyComponent();
-		Body->BodyType = EBox3DBodyType::Dynamic;
-		Body->bEnableSleep = true;
-
-		UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Fragment);
-		Shape->HalfExtent = PhysicsHalfExtentCm;
-		Shape->Density = WoodDensityKgM3;
-		Shape->Friction = 0.45f;
-		Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
-		Shape->RegisterComponent();
-
-		if (UStaticMeshComponent* GenericMesh = Fragment->GetMeshComponent())
-		{
-			GenericMesh->SetVisibility(false);
-		}
-
-		UGeometryCollectionComponent* Visual = NewObject<UGeometryCollectionComponent>(Fragment);
-		Visual->SetRestCollection(RestCollection);
-		Visual->SetSimulatePhysics(false);
-		Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Visual->SetGenerateOverlapEvents(false);
-		Visual->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
-		Visual->RegisterComponent();
-		Visual->SetVisibility(false);
-
-		UBox3DBuoyancyComponent* Buoyancy = NewObject<UBox3DBuoyancyComponent>(Fragment);
-		Buoyancy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody;
-		Buoyancy->WaterLevelZ = WaterLevelZ;
-		Buoyancy->WaterBodyWaveAmplitudeScale = 80.0f / 508.125f;
-		Buoyancy->FluidDensity = 1025.0f;
-		Buoyancy->AutoSampleGrid = FIntPoint(2, 2);
-		Buoyancy->LinearDragCoefficient = 4500.0f;
-		Buoyancy->AngularDragCoefficient = 3000.0f;
-		TWeakObjectPtr<UPharaonHullFragmentPoolComponent> WeakThis(this);
-		Buoyancy->SampleVolumeScale = [WeakThis, SlotIndex](int32, const FVector&) -> float
-		{
-			const UPharaonHullFragmentPoolComponent* Self = WeakThis.Get();
-			return Self && Self->FragmentBuoyancyScales.IsValidIndex(SlotIndex)
-				? Self->FragmentBuoyancyScales[SlotIndex] : 1.0f;
-		};
-		Buoyancy->RegisterComponent();
-
-		UGameplayStatics::FinishSpawningActor(Fragment, ParkTransform);
-		Fragment->SetActorHiddenInGame(true);
-		if (Body->HasValidBody() && b3Body_IsEnabled(Body->GetBodyId()))
-		{
-			b3Body_Disable(Body->GetBodyId());
-		}
-
-		if (OriginalLocalTransforms.Num() == 0)
-		{
-			OriginalLocalTransforms = Visual->GetLocalRestTransforms();
-		}
-		FragmentActors.Add(Fragment);
-		FragmentVisuals.Add(Visual);
-		FragmentBuoyancies.Add(Buoyancy);
-		ActiveSlots.Add(false);
-		FirstImmersedSimTimes.Add(-1.0);
 		const double UnitJitter = FMath::Frac((SlotIndex + 1) * 0.6180339887498949);
 		const double SignedJitter = UnitJitter * 2.0 - 1.0;
-		ResolvedWaterlogDurations.Add(FMath::Max(
-			0.01f, WaterlogDurationSeconds * (1.0f + float(SignedJitter) * WaterlogDurationJitter)));
-		FragmentBuoyancyScales.Add(1.0f);
+		ResolvedWaterlogDurations[SlotIndex] = FMath::Max(
+			0.01f, WaterlogDurationSeconds * (1.0f + float(SignedJitter) * WaterlogDurationJitter));
 	}
-	return FragmentActors.Num() > 0 && OriginalLocalTransforms.Num() > 0;
+	return true;
 }
 
 bool UPharaonHullFragmentPoolComponent::ActivateFragment(const FPharaonHullFragmentActivation& Activation)
@@ -142,15 +88,13 @@ bool UPharaonHullFragmentPoolComponent::ActivateFragment(const FPharaonHullFragm
 		return false;
 	}
 
-	const int32 SlotIndex = ActiveSlots.IndexOfByKey(false);
-	if (!FragmentActors.IsValidIndex(SlotIndex) || !FragmentVisuals.IsValidIndex(SlotIndex))
+	if (!HasAvailableSlot(GetActiveFragmentCount(), ActiveSlots.Num()))
 	{
 		return false;
 	}
-	ABox3DBodyActor* Fragment = FragmentActors[SlotIndex];
-	UGeometryCollectionComponent* Visual = FragmentVisuals[SlotIndex];
-	UBox3DBodyComponent* Body = Fragment ? Fragment->GetBodyComponent() : nullptr;
-	if (!Fragment || !Visual || !Body || !Body->HasValidBody())
+	const int32 SlotIndex = ActiveSlots.IndexOfByKey(false);
+	UWorld* World = GetWorld();
+	if (!World || !ActiveSlots.IsValidIndex(SlotIndex))
 	{
 		return false;
 	}
@@ -164,25 +108,136 @@ bool UPharaonHullFragmentPoolComponent::ActivateFragment(const FPharaonHullFragm
 		}
 	}
 
-	Fragment->SetActorLocationAndRotation(
-		Activation.WorldCentroid, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
+	const FTransform SpawnTransform(FQuat::Identity, Activation.WorldCentroid);
+	ABox3DBodyActor* Fragment = World->SpawnActorDeferred<ABox3DBodyActor>(
+		ABox3DBodyActor::StaticClass(), SpawnTransform, GetOwner(), nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!Fragment)
+	{
+		return false;
+	}
+
+	UBox3DBodyComponent* Body = Fragment->GetBodyComponent();
+	Body->BodyType = EBox3DBodyType::Dynamic;
+	Body->bEnableSleep = true;
+	const FVector HalfExtent = ComputeProxyHalfExtent(
+		Activation.WorldSizeCm, MinPhysicsHalfExtentCm, MaxPhysicsHalfExtentCm);
+
+	UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Fragment);
+	Fragment->AddInstanceComponent(Shape);
+	Shape->HalfExtent = HalfExtent;
+	Shape->Density = WoodDensityKgM3;
+	Shape->Friction = 0.45f;
+	Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+	Shape->RegisterComponent();
+
+	if (UStaticMeshComponent* GenericMesh = Fragment->GetMeshComponent())
+	{
+		GenericMesh->SetVisibility(false);
+	}
+
+	UGeometryCollectionComponent* Visual = NewObject<UGeometryCollectionComponent>(Fragment);
+	Fragment->AddInstanceComponent(Visual);
+	Visual->SetRestCollection(Collection);
+	Visual->SetSimulatePhysics(false);
+	Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Visual->SetGenerateOverlapEvents(false);
+	Visual->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+	Visual->RegisterComponent();
 	Visual->SetWorldTransform(Activation.SourceComponentTransform, false, nullptr, ETeleportType::TeleportPhysics);
 	Visual->SetLocalRestTransforms(LeafOnly, false);
 	Visual->MarkRenderStateDirty();
-	Visual->SetVisibility(true);
-	Fragment->SetActorHiddenInGame(false);
 
-	if (!b3Body_IsEnabled(Body->GetBodyId()))
+	UBox3DBuoyancyComponent* Buoyancy = NewObject<UBox3DBuoyancyComponent>(Fragment);
+	Fragment->AddInstanceComponent(Buoyancy);
+	Buoyancy->SurfaceMode = EBox3DWaterSurfaceMode::WaterBody;
+	Buoyancy->WaterLevelZ = WaterLevelZ;
+	Buoyancy->WaterBodyWaveAmplitudeScale = 80.0f / 508.125f;
+	Buoyancy->FluidDensity = 1025.0f;
+	Buoyancy->AutoSampleGrid = FIntPoint(2, 2);
+	Buoyancy->LinearDragCoefficient = 4500.0f;
+	Buoyancy->AngularDragCoefficient = 3000.0f;
+	TWeakObjectPtr<UPharaonHullFragmentPoolComponent> WeakThis(this);
+	Buoyancy->SampleVolumeScale = [WeakThis, SlotIndex](int32, const FVector&) -> float
 	{
-		b3Body_Enable(Body->GetBodyId());
+		const UPharaonHullFragmentPoolComponent* Self = WeakThis.Get();
+		return Self && Self->FragmentBuoyancyScales.IsValidIndex(SlotIndex)
+			? Self->FragmentBuoyancyScales[SlotIndex] : 1.0f;
+	};
+	Buoyancy->RegisterComponent();
+
+	UGameplayStatics::FinishSpawningActor(Fragment, SpawnTransform);
+	if (!Body->HasValidBody())
+	{
+		Buoyancy->SampleVolumeScale = nullptr;
+		Fragment->Destroy();
+		return false;
 	}
-	Body->SetLinearVelocity(Activation.InitialLinearVelocityCmS);
-	Body->SetAngularVelocity(FVector(0.8, 1.2, 0.6));
-	Body->WakeBody();
+
+	FragmentActors[SlotIndex] = Fragment;
+	FragmentVisuals[SlotIndex] = Visual;
+	FragmentBuoyancies[SlotIndex] = Buoyancy;
+	FragmentHalfExtents[SlotIndex] = HalfExtent;
 	ActiveSlots[SlotIndex] = true;
 	FirstImmersedSimTimes[SlotIndex] = -1.0;
+	ActivationSimTimes[SlotIndex] = Subsystem ? Subsystem->GetSimTimeSeconds() : 0.0;
 	FragmentBuoyancyScales[SlotIndex] = 1.0f;
+
+	Body->SetLinearVelocity(ComputeLaunchVelocity(Activation));
+	const double Seed = FMath::Frac((Activation.TransformIndex + 1) * 0.7548776662466927);
+	Body->SetAngularVelocity(FVector(0.35 + 0.45 * Seed, 0.55 - 0.25 * Seed, 0.12 + 0.18 * Seed));
+	const FVector SafeImpactNormal = Activation.ImpactNormal.GetSafeNormal(
+		SMALL_NUMBER, FVector::UpVector);
+	const FVector Outward = (Activation.WorldCentroid - Activation.ImpactPoint).GetSafeNormal(
+		SMALL_NUMBER, SafeImpactNormal);
+	const float TierImpulse = 8000.0f * float(FMath::Clamp(Activation.Tier, 1, 3));
+	const FVector ImpulseDirection = (Outward + FVector::UpVector * 0.35).GetSafeNormal();
+	const FVector ImpactFacingPoint = Activation.WorldCentroid - Outward * HalfExtent.GetMax();
+	Body->AddImpulseAtLocation(ImpulseDirection * TierImpulse, ImpactFacingPoint, true);
+	Body->WakeBody();
 	return true;
+}
+
+FVector UPharaonHullFragmentPoolComponent::ComputeProxyHalfExtent(
+	FVector WorldSizeCm, FVector MinHalfExtentCm, FVector MaxHalfExtentCm)
+{
+	const auto ClampAxis = [](double Size, double MinHalf, double MaxHalf)
+	{
+		const double Low = FMath::Max(0.1, FMath::Min(FMath::Abs(MinHalf), FMath::Abs(MaxHalf)));
+		const double High = FMath::Max(Low, FMath::Max(FMath::Abs(MinHalf), FMath::Abs(MaxHalf)));
+		return FMath::Clamp(0.5 * FMath::Abs(Size), Low, High);
+	};
+	return FVector(
+		ClampAxis(WorldSizeCm.X, MinHalfExtentCm.X, MaxHalfExtentCm.X),
+		ClampAxis(WorldSizeCm.Y, MinHalfExtentCm.Y, MaxHalfExtentCm.Y),
+		ClampAxis(WorldSizeCm.Z, MinHalfExtentCm.Z, MaxHalfExtentCm.Z));
+}
+
+FVector UPharaonHullFragmentPoolComponent::ComputeLaunchVelocity(
+	const FPharaonHullFragmentActivation& Activation)
+{
+	const int32 Tier = FMath::Clamp(Activation.Tier, 1, 3);
+	const FVector SafeImpactNormal = Activation.ImpactNormal.GetSafeNormal(
+		SMALL_NUMBER, FVector::UpVector);
+	const FVector Outward = (Activation.WorldCentroid - Activation.ImpactPoint).GetSafeNormal(
+		SMALL_NUMBER, SafeImpactNormal);
+	const FVector ProjectileCarry = Activation.InitialLinearVelocityCmS.GetClampedToMaxSize(1600.0) * 0.12;
+	return Activation.ShipVelocityCmS + ProjectileCarry
+		+ Outward * (180.0 + 90.0 * Tier)
+		+ FVector::UpVector * (100.0 + 100.0 * Tier);
+}
+
+bool UPharaonHullFragmentPoolComponent::ShouldReclaim(
+	double ActivationTime, double SimTime, double Z, double SurfaceZ,
+	float MaxLifetime, float CleanupDepth)
+{
+	if (ActivationTime < 0.0)
+	{
+		return false;
+	}
+	const bool bExpired = SimTime - ActivationTime >= FMath::Max(0.01f, MaxLifetime);
+	const bool bTooDeep = Z < SurfaceZ - FMath::Max(1.0f, CleanupDepth);
+	return bExpired || bTooDeep;
 }
 
 float UPharaonHullFragmentPoolComponent::EvaluateWaterloggedBuoyancyScale(
@@ -212,14 +267,15 @@ void UPharaonHullFragmentPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InS
 		const UBox3DBuoyancyComponent* Buoyancy = FragmentBuoyancies[SlotIndex];
 		if (!Fragment || !Buoyancy)
 		{
+			ReclaimSlot(SlotIndex);
 			continue;
 		}
 
+		const FVector Location = Fragment->GetActorLocation();
+		const double SurfaceZ = Buoyancy->GetWaterSurfaceZ(Location, float(SimTime));
 		if (FirstImmersedSimTimes[SlotIndex] < 0.0)
 		{
-			const FVector Location = Fragment->GetActorLocation();
-			const double SurfaceZ = Buoyancy->GetWaterSurfaceZ(Location, float(SimTime));
-			if (Location.Z - PhysicsHalfExtentCm.Z <= SurfaceZ)
+			if (Location.Z - FragmentHalfExtents[SlotIndex].Z <= SurfaceZ)
 			{
 				FirstImmersedSimTimes[SlotIndex] = SimTime;
 			}
@@ -227,7 +283,36 @@ void UPharaonHullFragmentPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InS
 		FragmentBuoyancyScales[SlotIndex] = EvaluateWaterloggedBuoyancyScale(
 			FirstImmersedSimTimes[SlotIndex], SimTime, WaterlogDelaySeconds,
 			ResolvedWaterlogDurations[SlotIndex], FounderedBuoyancyScale);
+		if (ShouldReclaim(ActivationSimTimes[SlotIndex], SimTime, Location.Z, SurfaceZ,
+			MaxFragmentLifetimeSeconds, CleanupDepthCm))
+		{
+			ReclaimSlot(SlotIndex);
+		}
 	}
+}
+
+void UPharaonHullFragmentPoolComponent::ReclaimSlot(int32 SlotIndex)
+{
+	if (!ActiveSlots.IsValidIndex(SlotIndex))
+	{
+		return;
+	}
+	if (FragmentBuoyancies.IsValidIndex(SlotIndex) && FragmentBuoyancies[SlotIndex])
+	{
+		FragmentBuoyancies[SlotIndex]->SampleVolumeScale = nullptr;
+	}
+	if (FragmentActors.IsValidIndex(SlotIndex) && FragmentActors[SlotIndex])
+	{
+		FragmentActors[SlotIndex]->Destroy();
+	}
+	FragmentActors[SlotIndex] = nullptr;
+	FragmentVisuals[SlotIndex] = nullptr;
+	FragmentBuoyancies[SlotIndex] = nullptr;
+	ActiveSlots[SlotIndex] = false;
+	FirstImmersedSimTimes[SlotIndex] = -1.0;
+	ActivationSimTimes[SlotIndex] = -1.0;
+	FragmentBuoyancyScales[SlotIndex] = 1.0f;
+	FragmentHalfExtents[SlotIndex] = FVector::ZeroVector;
 }
 
 int32 UPharaonHullFragmentPoolComponent::GetActiveFragmentCount() const
@@ -247,19 +332,9 @@ void UPharaonHullFragmentPoolComponent::EndPlay(const EEndPlayReason::Type EndPl
 		Subsystem->OnPostStep.Remove(PostStepHandle);
 		PostStepHandle.Reset();
 	}
-	for (UBox3DBuoyancyComponent* Buoyancy : FragmentBuoyancies)
+	for (int32 SlotIndex = 0; SlotIndex < ActiveSlots.Num(); ++SlotIndex)
 	{
-		if (Buoyancy)
-		{
-			Buoyancy->SampleVolumeScale = nullptr;
-		}
-	}
-	for (ABox3DBodyActor* Fragment : FragmentActors)
-	{
-		if (Fragment)
-		{
-			Fragment->Destroy();
-		}
+		ReclaimSlot(SlotIndex);
 	}
 	FragmentActors.Reset();
 	FragmentVisuals.Reset();
@@ -267,8 +342,10 @@ void UPharaonHullFragmentPoolComponent::EndPlay(const EEndPlayReason::Type EndPl
 	OriginalLocalTransforms.Reset();
 	ActiveSlots.Reset();
 	FirstImmersedSimTimes.Reset();
+	ActivationSimTimes.Reset();
 	ResolvedWaterlogDurations.Reset();
 	FragmentBuoyancyScales.Reset();
+	FragmentHalfExtents.Reset();
 	Subsystem = nullptr;
 	Collection = nullptr;
 	Super::EndPlay(EndPlayReason);
