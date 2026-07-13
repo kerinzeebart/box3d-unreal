@@ -178,6 +178,21 @@ bool FPharaonHullFragmentActivationAtomicTest::RunTest(const FString& Parameters
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonHullFragmentWaterloggingTest, "Box3D.Pharaon.HullFragmentWaterlogsThenSinks", PharaonEnemyTestFlags)
+bool FPharaonHullFragmentWaterloggingTest::RunTest(const FString& Parameters)
+{
+	bool bOk = true;
+	bOk &= TestEqual(TEXT("Dry fragment retains full displacement"),
+		UPharaonHullFragmentPoolComponent::EvaluateWaterloggedBuoyancyScale(-1.0, 50.0, 3.0f, 18.0f, 0.15f), 1.0f);
+	bOk &= TestEqual(TEXT("Immersed fragment remains buoyant during delay"),
+		UPharaonHullFragmentPoolComponent::EvaluateWaterloggedBuoyancyScale(10.0, 12.0, 3.0f, 18.0f, 0.15f), 1.0f);
+	bOk &= TestTrue(TEXT("Displacement decays after waterlogging delay"),
+		UPharaonHullFragmentPoolComponent::EvaluateWaterloggedBuoyancyScale(10.0, 22.0, 3.0f, 18.0f, 0.15f) < 1.0f);
+	bOk &= TestEqual(TEXT("Foundered fragment reaches configured displacement"),
+		UPharaonHullFragmentPoolComponent::EvaluateWaterloggedBuoyancyScale(10.0, 60.0, 3.0f, 18.0f, 0.15f), 0.15f);
+	return bOk;
+}
+
 // Scripted battery volleys sink a hostile man-o'-war. A gunner hull anchored 30 m
 // off the enemy's beam fires aimed broadsides (re-firing as each side reloads)
 // into the enemy's waterline; within the sim-step budget the enemy's flooding

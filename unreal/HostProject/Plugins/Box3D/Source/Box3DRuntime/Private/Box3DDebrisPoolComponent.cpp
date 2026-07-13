@@ -251,6 +251,11 @@ void UBox3DDebrisPoolComponent::ActivateChunk(
 	Chunk.bActive = true;
 	Chunk.SpawnSimTime = Subsystem ? Subsystem->GetSimTimeSeconds() : 0.0;
 	Chunk.Serial = NextSerial++;
+	Chunk.FirstImmersedSimTime = -1.0;
+	const float DurationJitter = FMath::Clamp(WaterlogDurationJitter, 0.0f, 0.9f);
+	const float Stable01 = FMath::Frac(static_cast<float>(ChunkIndex + 1) * 0.61803398875f);
+	Chunk.ResolvedWaterlogDurationSeconds = FMath::Max(0.1f,
+		WaterlogDurationSeconds * (1.0f + DurationJitter * (2.0f * Stable01 - 1.0f)));
 }
 
 void UBox3DDebrisPoolComponent::ParkChunk(int32 ChunkIndex)
@@ -281,6 +286,7 @@ void UBox3DDebrisPoolComponent::ParkChunk(int32 ChunkIndex)
 	}
 
 	Chunk.bActive = false;
+	Chunk.FirstImmersedSimTime = -1.0;
 }
 
 int32 UBox3DDebrisPoolComponent::SpawnBurst(FVector ImpactPoint, FVector ImpactNormal, FVector InheritedVelocityCmS, int32 Count)
@@ -402,6 +408,24 @@ int32 UBox3DDebrisPoolComponent::GetActiveCount() const
 	return Num;
 }
 
+float UBox3DDebrisPoolComponent::GetEffectiveBuoyancyFactor(int32 ChunkIndex, double SimTimeSeconds) const
+{
+	if (!bWaterlogDebris || !Chunks.IsValidIndex(ChunkIndex))
+	{
+		return FloatBuoyancyFactor;
+	}
+	const FBox3DDebrisChunk& Chunk = Chunks[ChunkIndex];
+	if (Chunk.FirstImmersedSimTime < 0.0)
+	{
+		return FloatBuoyancyFactor;
+	}
+	const double AbsorbStart = Chunk.FirstImmersedSimTime
+		+ static_cast<double>(FMath::Max(0.0f, WaterlogDelaySeconds));
+	const double Duration = FMath::Max(0.1, static_cast<double>(Chunk.ResolvedWaterlogDurationSeconds));
+	const float Alpha = FMath::Clamp(static_cast<float>((SimTimeSeconds - AbsorbStart) / Duration), 0.0f, 1.0f);
+	return FMath::Lerp(FloatBuoyancyFactor, FounderedBuoyancyFactor, Alpha);
+}
+
 void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem, int64 /*StepIndex*/)
 {
 	const double Now = InSubsystem.GetSimTimeSeconds();
@@ -449,8 +473,8 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 		// is safe here (outside a simulation step). Off by default (bFloatDebris).
 		// Deterministic sink mix: chunks at a SinkEveryNth index get NO float force,
 		// so they sink like the iron in a wooden wreck field (index-based, no RNG).
-		if (bFloatDebris && !ChunkSinks(i) && Chunk.Actor && Chunk.Body && Chunk.Body->HasValidBody())
-		{
+			if (bFloatDebris && Chunk.Actor && Chunk.Body && Chunk.Body->HasValidBody())
+			{
 			const FVector Center = Chunk.Actor->GetActorLocation();
 			const double CenterZ = Center.Z;
 			const double HalfZ = FMath::Max(1.0, Chunk.HalfExtent.Z);
@@ -460,15 +484,24 @@ void UBox3DDebrisPoolComponent::HandlePostStep(UBox3DWorldSubsystem& InSubsystem
 			// Submerged fraction of the chunk's vertical span below the local surface.
 			const double SubmergedFrac = FMath::Clamp(
 				(SurfaceZ - (CenterZ - HalfZ)) / (2.0 * HalfZ), 0.0, 1.0);
-			if (SubmergedFrac > 0.0)
-			{
-				const float Mass = Chunk.Body->GetBodyMass();
+				if (SubmergedFrac > 0.0)
+				{
+					if (bWaterlogDebris && Chunk.FirstImmersedSimTime < 0.0)
+					{
+						Chunk.FirstImmersedSimTime = Now;
+					}
+					const float Mass = Chunk.Body->GetBodyMass();
 				if (Mass > 0.0f)
 				{
 					const double Weight = static_cast<double>(Mass) * GravityCmS2; // kg*cm/s^2
 					// Up-force = factor * weight * submergedFrac; at factor 1.8 the net
 					// (up - weight) lifts a fully submerged chunk, so wood rides high.
-					FVector Force(0.0, 0.0, static_cast<double>(FloatBuoyancyFactor) * Weight * SubmergedFrac);
+						FVector Force = FVector::ZeroVector;
+						if (!ChunkSinks(i))
+						{
+							const float EffectiveBuoyancy = GetEffectiveBuoyancyFactor(i, Now);
+							Force.Z = static_cast<double>(EffectiveBuoyancy) * Weight * SubmergedFrac;
+						}
 					// Linear damp while submerged so a plunging chunk settles: force
 					// (kg*cm/s^2) = -Vel * FloatDragPerKg(1/s) * mass, scaled by draft.
 					const FVector Vel = Chunk.Body->GetLinearVelocity();

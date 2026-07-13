@@ -48,6 +48,13 @@ struct FBox3DDebrisChunk
 	/** Monotonic activation serial; smallest active serial is the oldest chunk
 	 *  and is recycled first when the pool is exhausted. */
 	int64 Serial = 0;
+
+	/** Sim-clock time when this activation first became submerged; negative until
+	 *  immersion. Reset whenever the pooled slot is activated or parked. */
+	double FirstImmersedSimTime = -1.0;
+
+	/** Stable per-slot absorption duration derived at activation. */
+	float ResolvedWaterlogDurationSeconds = 0.0f;
 };
 
 /**
@@ -190,6 +197,27 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
 	int32 SinkEveryNth = 0;
 
+	/** Gradually reduce buoyancy after first immersion on the deterministic sim
+	 *  clock. Off by default for backwards compatibility. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float")
+	bool bWaterlogDebris = false;
+
+	/** Time held at fresh-wood buoyancy after first immersion. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
+	float WaterlogDelaySeconds = 2.0f;
+
+	/** Base seconds spent absorbing water after the delay. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0.1"))
+	float WaterlogDurationSeconds = 20.0f;
+
+	/** Stable per-slot duration spread [0..0.9], derived from chunk index. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0", ClampMax = "0.9"))
+	float WaterlogDurationJitter = 0.3f;
+
+	/** Final buoyancy multiple after saturation. Below 1 makes the chunk founder. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Box3D|Debris|Float", meta = (ClampMin = "0"))
+	float FounderedBuoyancyFactor = 0.3f;
+
 	/** True iff chunk index i is a deterministic sink index under SinkEveryNth. */
 	bool ChunkSinks(int32 ChunkIndex) const
 	{
@@ -213,6 +241,10 @@ public:
 
 	/** Number of chunk actors owned by the pool (== PoolSize once begun play). */
 	int32 GetPoolActorCount() const { return Chunks.Num(); }
+
+	/** Effective weight-relative buoyancy for a slot at SimTimeSeconds. Public for
+	 *  deterministic QA; returns fresh buoyancy before first immersion. */
+	float GetEffectiveBuoyancyFactor(int32 ChunkIndex, double SimTimeSeconds) const;
 
 	/** Fired after each SpawnBurst with (ImpactPoint, activated count). */
 	UPROPERTY(BlueprintAssignable, Category = "Box3D|Debris")

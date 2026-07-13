@@ -7,6 +7,8 @@
 #include "PharaonHullFragmentPoolComponent.generated.h"
 
 class ABox3DBodyActor;
+class UBox3DBuoyancyComponent;
+class UBox3DWorldSubsystem;
 class UGeometryCollection;
 class UGeometryCollectionComponent;
 
@@ -47,6 +49,11 @@ public:
 
 	int32 GetActiveFragmentCount() const;
 
+	/** Deterministic displacement remaining after a fragment first enters water. */
+	static float EvaluateWaterloggedBuoyancyScale(
+		double FirstImmersedSimTime, double SimTimeSeconds, float DelaySeconds,
+		float DurationSeconds, float FounderedScale);
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture", meta = (ClampMin = "1", ClampMax = "64"))
 	int32 PoolSize = 24;
 
@@ -61,10 +68,24 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture")
 	float WaterLevelZ = 100.0f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture|Waterlogging", meta = (ClampMin = "0"))
+	float WaterlogDelaySeconds = 3.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture|Waterlogging", meta = (ClampMin = "0.01"))
+	float WaterlogDurationSeconds = 18.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture|Waterlogging", meta = (ClampMin = "0", ClampMax = "0.9"))
+	float WaterlogDurationJitter = 0.3f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pharaon|Fracture|Waterlogging", meta = (ClampMin = "0", ClampMax = "1"))
+	float FounderedBuoyancyScale = 0.15f;
+
 protected:
+	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	void HandlePostStep(UBox3DWorldSubsystem& InSubsystem, int64 StepIndex);
 	FVector ParkLocation() const { return FVector(0.0, 0.0, -100000.0); }
 
 	UPROPERTY(Transient)
@@ -76,7 +97,16 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UGeometryCollectionComponent>> FragmentVisuals;
 
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UBox3DBuoyancyComponent>> FragmentBuoyancies;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UBox3DWorldSubsystem> Subsystem;
+
 	TArray<FTransform> OriginalLocalTransforms;
 	TArray<bool> ActiveSlots;
+	TArray<double> FirstImmersedSimTimes;
+	TArray<float> ResolvedWaterlogDurations;
+	TArray<float> FragmentBuoyancyScales;
+	FDelegateHandle PostStepHandle;
 };
-

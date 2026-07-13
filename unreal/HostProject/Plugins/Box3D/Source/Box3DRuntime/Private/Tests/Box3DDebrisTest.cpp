@@ -280,6 +280,58 @@ bool FBox3DDebrisFloatsWhenEnabledTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// Waterlogging is fixed-step state, not an engine-time fade. Once immersed, a
+// wooden chunk holds its initial positive buoyancy briefly, then monotonically
+// loses it until it founders. Stable chunk-index jitter prevents a whole wreck
+// field from sinking on the same frame, and recycling resets immersion state.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DDebrisWaterlogsThenSinksTest, "Box3D.Combat.DebrisWaterlogsThenSinks", Box3DDebrisTestFlags)
+bool FBox3DDebrisWaterlogsThenSinksTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeStartedWorld(TEXT("Box3DDebrisWaterlogsThenSinksTest"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			TearDownWorld(World);
+			return false;
+		}
+
+		UBox3DDebrisPoolComponent* Pool = MakePool(World, 2);
+		Pool->bFloatDebris = true;
+		Pool->bWaterlogDebris = true;
+		Pool->FloatWaterZ = 500.0f;
+		Pool->FloatBuoyancyFactor = 1.8f;
+		Pool->FounderedBuoyancyFactor = 0.3f;
+		Pool->WaterlogDelaySeconds = 0.0f;
+		Pool->WaterlogDurationSeconds = 10.0f;
+		Pool->WaterlogDurationJitter = 0.25f;
+		Pool->LifeSeconds = 60.0f;
+
+		Pool->SpawnBurst(FVector(0.0, 0.0, 400.0), FVector::UpVector, FVector::ZeroVector, 2);
+		Subsystem->Tick(1.0f / 60.0f); // records first immersion on the sim clock
+		const double ImmersedAt = Subsystem->GetSimTimeSeconds();
+		const float Start0 = Pool->GetEffectiveBuoyancyFactor(0, ImmersedAt);
+		const float Mid0 = Pool->GetEffectiveBuoyancyFactor(0, ImmersedAt + 5.0);
+		const float End0 = Pool->GetEffectiveBuoyancyFactor(0, ImmersedAt + 30.0);
+		const float Mid1 = Pool->GetEffectiveBuoyancyFactor(1, ImmersedAt + 5.0);
+
+		bOk &= TestEqual(TEXT("Fresh wood starts at configured buoyancy"), Start0, 1.8f);
+		bOk &= TestTrue(TEXT("Waterlogging monotonically lowers buoyancy at midpoint"), Mid0 < Start0);
+		bOk &= TestTrue(TEXT("Midpoint remains above foundered factor"), Mid0 > End0);
+		bOk &= TestEqual(TEXT("Fully waterlogged wood reaches foundered buoyancy"), End0, 0.3f);
+		bOk &= TestNotEqual(TEXT("Stable slot jitter staggers foundering"), Mid0, Mid1);
+
+		// The second burst recycles both active slots. Before they immerse again their
+		// effective factor must be fresh, even when queried at a far-future sim time.
+		Pool->SpawnBurst(FVector(0.0, 0.0, 900.0), FVector::UpVector, FVector::ZeroVector, 2);
+		bOk &= TestEqual(TEXT("Recycled chunk resets waterlogging state"),
+			Pool->GetEffectiveBuoyancyFactor(0, ImmersedAt + 60.0), 1.8f);
+	}
+	TearDownWorld(World);
+	return bOk;
+}
+
 // A moving, spatially varying provider replaces the flat fallback per chunk.
 // After several seconds the floating chunks must converge on the provider's
 // current surface, proving the pool pulls wave height on the deterministic clock.

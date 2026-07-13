@@ -215,6 +215,11 @@ APharaonShipPawn::APharaonShipPawn()
 	// wood/iron wreck field.
 	Debris->LifeSeconds = 45.0f;
 	Debris->SinkEveryNth = 4;
+	Debris->bWaterlogDebris = true;
+	Debris->WaterlogDelaySeconds = 2.0f;
+	Debris->WaterlogDurationSeconds = 12.0f;
+	Debris->WaterlogDurationJitter = 0.33f;
+	Debris->FounderedBuoyancyFactor = 0.25f;
 
 	// Second pool for BIG wreckage — barrels, crates, beams, oars — shed by the
 	// heavier breaches. Same component class; only the size and mesh set differ.
@@ -239,6 +244,11 @@ APharaonShipPawn::APharaonShipPawn()
 	// (SinkEveryNth = 0), so the heavy pieces bob rather than mix in sinkers.
 	HeavyDebris->LifeSeconds = 45.0f;
 	HeavyDebris->SinkEveryNth = 0;
+	HeavyDebris->bWaterlogDebris = true;
+	HeavyDebris->WaterlogDelaySeconds = 4.0f;
+	HeavyDebris->WaterlogDurationSeconds = 24.0f;
+	HeavyDebris->WaterlogDurationJitter = 0.33f;
+	HeavyDebris->FounderedBuoyancyFactor = 0.2f;
 
 	// Showcase art pack defaults (loaded only where the pack exists — see
 	// PharaonMeshFit; CI worlds keep the placeholder cubes).
