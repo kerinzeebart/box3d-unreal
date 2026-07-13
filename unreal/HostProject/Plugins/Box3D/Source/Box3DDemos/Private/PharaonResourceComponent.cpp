@@ -151,6 +151,10 @@ bool UPharaonResourceComponent::TryConsumeAmmo(int32 Rounds)
 	{
 		return true;
 	}
+	if (bInfiniteAmmo)
+	{
+		return true;
+	}
 	if (Ammo < Rounds)
 	{
 		UE_LOG(LogPharaon, Warning, TEXT("PHARAON-1 GUNS DRY - NO ROUNDS ABOARD, RTB TO REARM"));

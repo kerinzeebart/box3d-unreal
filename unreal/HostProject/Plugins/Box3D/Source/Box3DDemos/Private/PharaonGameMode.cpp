@@ -5,6 +5,7 @@
 #include "PharaonLog.h"
 #include "PharaonAttackBoat.h"
 #include "PharaonEnemyShip.h"
+#include "PharaonResourceComponent.h"
 #include "PharaonShakes.h"
 #include "PharaonShipPawn.h"
 
@@ -49,6 +50,10 @@ void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 
 	if (Ship)
 	{
+		if (Ship->Resources)
+		{
+			Ship->Resources->bInfiniteAmmo = true;
+		}
 		WaterLevelZ = Ship->WaterLevelZ;
 		FluidDensity = Ship->FluidDensity;
 		InitialCargoCount = Ship->GetDeckCargo().Num();

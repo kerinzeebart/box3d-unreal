@@ -79,6 +79,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Ammo", meta = (ClampMin = "0"))
 	float AmmoRestockPerSecond = 40.0f;
 
+	/** Infinite magazines still obey reload timing and gun count; successful
+	 *  consumption simply leaves the displayed ammunition count unchanged. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Ammo")
+	bool bInfiniteAmmo = false;
+
 	// --- Landing detection ---------------------------------------------------
 
 	/** Home ship (the Monte Cristo) whose helipad refuels us. Auto-found at
@@ -128,6 +133,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Ammo")
 	int32 GetAmmo() const { return Ammo; }
+
+	UFUNCTION(BlueprintCallable, Category = "Pharaon|Ammo")
+	bool IsAmmoInfinite() const { return bInfiniteAmmo; }
 
 	/** True while parked on the helipad (contact or proximity). */
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Resupply")

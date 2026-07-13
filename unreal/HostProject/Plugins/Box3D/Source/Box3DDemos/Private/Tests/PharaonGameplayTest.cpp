@@ -14,6 +14,7 @@
 
 #include "PharaonAttackBoat.h"
 #include "PharaonChopperPawn.h"
+#include "PharaonEnemyShip.h"
 #include "PharaonGameMode.h"
 #include "PharaonResourceComponent.h"
 #include "PharaonShipPawn.h"
@@ -95,6 +96,53 @@ namespace
 		Pawn->FinishSpawning(Xf);
 		return Pawn;
 	}
+}
+
+// Beginning a mission gives only the defended Monte Cristo an inexhaustible
+// magazine. Hostile ships and standalone resource components retain the finite
+// consumption rules used by AI balance and the helicopter loop.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonInfiniteAmmoPlayerOnlyTest,
+	"Box3D.Pharaon.InfiniteAmmoIsPlayerOnly", PharaonGameplayTestFlags)
+bool FPharaonInfiniteAmmoPlayerOnlyTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakePlayWorld(TEXT("PharaonInfiniteAmmo"));
+	bool bOk = true;
+	{
+		APharaonShipPawn* Player = SpawnShip(World, FVector(0.0, 0.0, 60.0), 0.0f);
+		const FTransform EnemyXf(FQuat::Identity, FVector(0.0, 6000.0, 60.0));
+		APharaonEnemyShip* Enemy = World->SpawnActorDeferred<APharaonEnemyShip>(
+			APharaonEnemyShip::StaticClass(), EnemyXf);
+		if (Enemy)
+		{
+			Enemy->WaterLevelZ = 0.0f;
+			Enemy->FinishSpawning(EnemyXf);
+		}
+		if (!TestNotNull(TEXT("Player"), Player) || !TestNotNull(TEXT("Enemy"), Enemy)
+			|| !TestNotNull(TEXT("Player resources"), Player ? Player->Resources.Get() : nullptr)
+			|| !TestNotNull(TEXT("Enemy resources"), Enemy ? Enemy->Resources.Get() : nullptr))
+		{
+			TearDownWorld(World);
+			return false;
+		}
+
+		Player->Resources->SetAmmo(8);
+		Enemy->Resources->SetAmmo(8);
+		APharaonGameMode* Director = World->SpawnActor<APharaonGameMode>();
+		if (!TestNotNull(TEXT("Director"), Director)) { TearDownWorld(World); return false; }
+		Director->PatrolDuration = 1.0e6f;
+		Director->BeginMission(Player);
+
+		bOk &= TestTrue(TEXT("Mission player has infinite ammo"), Player->Resources->IsAmmoInfinite());
+		bOk &= TestFalse(TEXT("Enemy magazine stays finite"), Enemy->Resources->IsAmmoInfinite());
+		const int32 PlayerAmmo = Player->Resources->GetAmmo();
+		const int32 EnemyAmmo = Enemy->Resources->GetAmmo();
+		bOk &= TestTrue(TEXT("Player consumption succeeds"), Player->Resources->TryConsumeAmmo(3));
+		bOk &= TestEqual(TEXT("Player magazine does not decrement"), Player->Resources->GetAmmo(), PlayerAmmo);
+		bOk &= TestTrue(TEXT("Enemy consumption succeeds"), Enemy->Resources->TryConsumeAmmo(3));
+		bOk &= TestEqual(TEXT("Enemy magazine decrements"), Enemy->Resources->GetAmmo(), EnemyAmmo - 3);
+	}
+	TearDownWorld(World);
+	return bOk;
 }
 
 // A skiff spawned 3000 cm off an anchored ship closes the distance under its own
