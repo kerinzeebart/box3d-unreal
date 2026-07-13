@@ -242,7 +242,7 @@ void APharaonAttackBoat::HandleContactBegin(AActor* OtherActor, USceneComponent*
 		{
 			// Pre-step momentum: by contact-dispatch time the solver has already
 			// spent the round's speed on this very hit (see GetImpactMomentum).
-			if (Ball->GetImpactMomentum() >= ShatterMomentumThreshold)
+			if (Ball->GetImpactMomentum() >= ShatterMomentumThreshold && Ball->TryClaimStructuralImpact())
 			{
 				bShatterPending = true;
 				PendingShatterLocation = Ball->GetActorLocation();

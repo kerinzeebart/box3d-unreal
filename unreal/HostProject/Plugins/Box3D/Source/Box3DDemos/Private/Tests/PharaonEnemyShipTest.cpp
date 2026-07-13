@@ -100,7 +100,8 @@ namespace
 		return Target;
 	}
 
-	APharaonEnemyShip* SpawnEnemy(UWorld* World, const FVector& Location, float WaterLevelZ)
+	APharaonEnemyShip* SpawnEnemy(UWorld* World, const FVector& Location, float WaterLevelZ,
+		bool bUseGeometryCollectionCompatibility = false)
 	{
 		const FTransform Xf(FQuat::Identity, Location);
 		APharaonEnemyShip* Enemy = World->SpawnActorDeferred<APharaonEnemyShip>(APharaonEnemyShip::StaticClass(), Xf);
@@ -109,8 +110,22 @@ namespace
 			return nullptr;
 		}
 		Enemy->WaterLevelZ = WaterLevelZ;
+		Enemy->bUseGeometryCollectionFractureCompatibility = bUseGeometryCollectionCompatibility;
 		Enemy->FinishSpawning(Xf);
 		return Enemy;
+	}
+
+	APharaonCannonball* SpawnArmorRound(UWorld* World, const FVector& Location = FVector::ZeroVector,
+		const FVector& Velocity = FVector::ZeroVector)
+	{
+		const FTransform Xf(FQuat::Identity, Location);
+		APharaonCannonball* Ball = World->SpawnActorDeferred<APharaonCannonball>(APharaonCannonball::StaticClass(), Xf);
+		if (Ball)
+		{
+			Ball->Body->InitialLinearVelocity = Velocity;
+			Ball->FinishSpawning(Xf);
+		}
+		return Ball;
 	}
 }
 
@@ -456,11 +471,17 @@ bool FPharaonCannonHitsDetachArmorTest::RunTest(const FString& Parameters)
 		APharaonEnemyShip* UpperEnemy = SpawnEnemy(World, FVector(0, 0, 60.0), 0.0f);
 		APharaonEnemyShip* LowerEnemy = SpawnEnemy(World, FVector(12000, 0, 60.0), 0.0f);
 		APharaonEnemyShip* HeavyEnemy = SpawnEnemy(World, FVector(24000, 0, 60.0), 0.0f);
-		APharaonCannonball* Ball = World->SpawnActor<APharaonCannonball>();
+		APharaonCannonball* UpperBall = SpawnArmorRound(World);
+		APharaonCannonball* LowerBallOne = SpawnArmorRound(World);
+		APharaonCannonball* LowerBallTwo = SpawnArmorRound(World);
+		APharaonCannonball* HeavyBall = SpawnArmorRound(World);
 		if (!TestNotNull(TEXT("Upper enemy"), UpperEnemy)
 			|| !TestNotNull(TEXT("Lower enemy"), LowerEnemy)
 			|| !TestNotNull(TEXT("Heavy enemy"), HeavyEnemy)
-			|| !TestNotNull(TEXT("Cannonball"), Ball))
+			|| !TestNotNull(TEXT("Upper cannonball"), UpperBall)
+			|| !TestNotNull(TEXT("First lower cannonball"), LowerBallOne)
+			|| !TestNotNull(TEXT("Second lower cannonball"), LowerBallTwo)
+			|| !TestNotNull(TEXT("Heavy cannonball"), HeavyBall))
 		{
 			TearDownEnemyWorld(World);
 			return false;
@@ -477,29 +498,133 @@ bool FPharaonCannonHitsDetachArmorTest::RunTest(const FString& Parameters)
 		const FVector UpperLocal(0.0, UpperEnemy->KeelHalfExtent.Y, UpperEnemy->KeelHalfExtent.Z * 0.5);
 		const FVector UpperImpact = UpperEnemy->Body->GetCurrentFixedStepTransform().TransformPosition(UpperLocal);
 		const int32 UpperBefore = UpperEnemy->GetDetachedArmorPanelCount();
-		UpperEnemy->HandleHullHit(Ball, UpperImpact, Normal, UpperEnemy->BreachSpeedSmall + 100.0f);
+		UpperEnemy->HandleHullHit(UpperBall, UpperImpact, Normal, UpperEnemy->BreachSpeedSmall + 100.0f);
 		bOk &= TestEqual(TEXT("Direct cannon hit detaches upper armor immediately"),
 			UpperEnemy->GetDetachedArmorPanelCount(), UpperBefore + 1);
 		bOk &= TestTrue(TEXT("Static hull remains visible"), UpperEnemy->HullMesh->IsVisible());
 
 		const FVector LowerLocal(0.0, LowerEnemy->KeelHalfExtent.Y, -LowerEnemy->KeelHalfExtent.Z * 0.5);
 		const FVector LowerImpact = LowerEnemy->Body->GetCurrentFixedStepTransform().TransformPosition(LowerLocal);
+		const int32 LowerComp = LowerEnemy->Flooding->GetCompartmentForLocalPoint(LowerLocal);
+		LowerEnemy->HeavyDebrisSmall = 0;
+		LowerEnemy->HeavyDebrisMedium = 0;
+		LowerEnemy->HeavyDebrisLarge = 0;
+		LowerEnemy->HandleHullHit(nullptr, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
 		LowerEnemy->HandleHullHit(nullptr, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
 		bOk &= TestEqual(TEXT("Non-cannon hit does not consume lower armor"),
 			LowerEnemy->GetDetachedArmorPanelCount(), 0);
-		LowerEnemy->HandleHullHit(Ball, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
+		bOk &= TestEqual(TEXT("Default mode does not tally compatibility compartments"),
+			LowerEnemy->GetCompartmentHitCount(LowerComp), 0);
+		bOk &= TestEqual(TEXT("Default mode does not release compatibility chunks"),
+			LowerEnemy->GetChunkReleaseCount(), 0);
+		bOk &= TestEqual(TEXT("Default mode creates no compatibility fallback debris"),
+			LowerEnemy->HeavyDebris->GetActiveCount(), 0);
+
+		LowerEnemy->HandleHullHit(LowerBallOne, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
 		bOk &= TestEqual(TEXT("First light cannon hit loosens lower armor"),
 			LowerEnemy->GetDetachedArmorPanelCount(), 0);
-		LowerEnemy->HandleHullHit(Ball, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
+		const int32 BreachesAfterFirstLowerRound = LowerEnemy->GetHullBreachCount();
+		LowerEnemy->HandleHullHit(LowerBallOne, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
+		bOk &= TestEqual(TEXT("Reused cannonball cannot book another breach"),
+			LowerEnemy->GetHullBreachCount(), BreachesAfterFirstLowerRound);
+		bOk &= TestEqual(TEXT("Reused cannonball cannot finish lower armor"),
+			LowerEnemy->GetDetachedArmorPanelCount(), 0);
+		LowerEnemy->HandleHullHit(LowerBallTwo, LowerImpact, Normal, LowerEnemy->BreachSpeedSmall + 100.0f);
 		bOk &= TestEqual(TEXT("Second light cannon hit detaches lower armor"),
 			LowerEnemy->GetDetachedArmorPanelCount(), 1);
 
 		const FVector HeavyLocal(0.0, HeavyEnemy->KeelHalfExtent.Y, -HeavyEnemy->KeelHalfExtent.Z * 0.5);
 		const FVector HeavyImpact = HeavyEnemy->Body->GetCurrentFixedStepTransform().TransformPosition(HeavyLocal);
 		const int32 HeavyBefore = HeavyEnemy->GetDetachedArmorPanelCount();
-		HeavyEnemy->HandleHullHit(Ball, HeavyImpact, Normal, HeavyEnemy->BreachSpeedLarge + 100.0f);
+		HeavyEnemy->HandleHullHit(HeavyBall, HeavyImpact, Normal, HeavyEnemy->BreachSpeedLarge + 100.0f);
 		bOk &= TestTrue(TEXT("Tier-three cannon hit detaches lower armor immediately"),
 			HeavyEnemy->GetDetachedArmorPanelCount() > HeavyBefore);
+	}
+	TearDownEnemyWorld(World);
+	return bOk;
+}
+
+// The real Box3D hit event reaches the enemy's modular armor once, then the
+// claimed round retires outside event dispatch. Continuing the simulation cannot
+// turn duplicate shape events or a ricochet into another structural impact.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonCannonArmorDispatchTest,
+	"Box3D.Pharaon.CannonArmorHitDispatchConsumesRound", PharaonEnemyTestFlags)
+bool FPharaonCannonArmorDispatchTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonCannonArmorDispatch"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		APharaonEnemyShip* Enemy = SpawnEnemy(World, FVector(0, 0, 60.0), 0.0f);
+		if (!TestNotNull(TEXT("Subsystem"), Sub) || !TestNotNull(TEXT("Enemy"), Enemy))
+		{
+			TearDownEnemyWorld(World);
+			return false;
+		}
+		Sub->Tick(DT);
+
+		const FTransform Pose = Enemy->Body->GetCurrentFixedStepTransform();
+		const FVector UpperLocal(0.0, Enemy->KeelHalfExtent.Y + 120.0, Enemy->KeelHalfExtent.Z * 0.5);
+		APharaonCannonball* Ball = SpawnArmorRound(World, Pose.TransformPosition(UpperLocal), FVector(0.0, -1200.0, 0.0));
+		if (!TestNotNull(TEXT("Dispatched cannonball"), Ball))
+		{
+			TearDownEnemyWorld(World);
+			return false;
+		}
+
+		for (int32 Step = 0; Step < 120 && Enemy->GetHullBreachCount() == 0; ++Step)
+		{
+			Sub->Tick(DT);
+		}
+		bOk &= TestEqual(TEXT("Solver-dispatched cannonball books one breach"), Enemy->GetHullBreachCount(), 1);
+		bOk &= TestEqual(TEXT("Solver-dispatched cannonball detaches one upper panel"),
+			Enemy->GetDetachedArmorPanelCount(), 1);
+
+		for (int32 Step = 0; Step < 5; ++Step)
+		{
+			Sub->Tick(DT);
+		}
+		bOk &= TestEqual(TEXT("Later hit events cannot re-book the spent round"), Enemy->GetHullBreachCount(), 1);
+		Ball->Tick(DT);
+		bOk &= TestFalse(TEXT("Spent round retires after event dispatch"), IsValid(Ball));
+	}
+	TearDownEnemyWorld(World);
+	return bOk;
+}
+
+// Compatibility remains explicitly opt-in. Without the soft GC asset, its second
+// same-compartment hit still exercises deterministic tally/release bookkeeping and
+// fills the missing visual leaves through the heavy Box3D fallback pool.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonHullFractureCompatibilityTest,
+	"Box3D.Pharaon.HullFractureCompatibilityOptIn", PharaonEnemyTestFlags)
+bool FPharaonHullFractureCompatibilityTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeEnemyPlayWorld(TEXT("PharaonHullCompatibility"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Sub = World->GetSubsystem<UBox3DWorldSubsystem>();
+		APharaonEnemyShip* Enemy = SpawnEnemy(World, FVector(0, 0, 60.0), 0.0f, true);
+		if (!TestNotNull(TEXT("Subsystem"), Sub) || !TestNotNull(TEXT("Compatibility enemy"), Enemy))
+		{
+			TearDownEnemyWorld(World);
+			return false;
+		}
+		Enemy->HeavyDebrisSmall = 0;
+		Enemy->HeavyDebrisMedium = 0;
+		Enemy->HeavyDebrisLarge = 0;
+		for (int32 Step = 0; Step < 2; ++Step) { Sub->Tick(DT); }
+
+		const FVector LocalImpact(0.0, Enemy->KeelHalfExtent.Y, -Enemy->KeelHalfExtent.Z * 0.5);
+		const FVector WorldImpact = Enemy->Body->GetCurrentFixedStepTransform().TransformPosition(LocalImpact);
+		const int32 Comp = Enemy->Flooding->GetCompartmentForLocalPoint(LocalImpact);
+		Enemy->HandleHullHit(nullptr, WorldImpact, FVector(0.0, -1.0, 0.0), Enemy->BreachSpeedMedium + 100.0f);
+		bOk &= TestEqual(TEXT("Compatibility first hit tallied"), Enemy->GetCompartmentHitCount(Comp), 1);
+		bOk &= TestEqual(TEXT("Compatibility first hit does not release"), Enemy->GetChunkReleaseCount(), 0);
+		Enemy->HandleHullHit(nullptr, WorldImpact, FVector(0.0, -1.0, 0.0), Enemy->BreachSpeedMedium + 100.0f);
+		bOk &= TestEqual(TEXT("Compatibility second hit tallied"), Enemy->GetCompartmentHitCount(Comp), 2);
+		bOk &= TestEqual(TEXT("Compatibility second hit releases once"), Enemy->GetChunkReleaseCount(), 1);
+		bOk &= TestTrue(TEXT("Compatibility headless fallback activates heavy debris"),
+			Enemy->HeavyDebris->GetActiveCount() > 0);
 	}
 	TearDownEnemyWorld(World);
 	return bOk;

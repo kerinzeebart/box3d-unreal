@@ -145,6 +145,21 @@ float APharaonCannonball::GetMomentum() const
 	return 0.0f;
 }
 
+bool APharaonCannonball::TryClaimStructuralImpact()
+{
+	if (bStructuralImpactClaimed)
+	{
+		return false;
+	}
+	bStructuralImpactClaimed = true;
+	return true;
+}
+
+void APharaonCannonball::RetireAfterStructuralImpact()
+{
+	bRetireAfterStructuralImpact = true;
+}
+
 double APharaonCannonball::GetCurrentWaterSurfaceZ() const
 {
 	float SimTime = 0.0f;
@@ -178,6 +193,11 @@ void APharaonCannonball::SpawnWaterSplash(double SurfaceZ)
 void APharaonCannonball::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bRetireAfterStructuralImpact)
+	{
+		Destroy();
+		return;
+	}
 
 	LifeSeconds += DeltaSeconds;
 	const double SurfaceZ = GetCurrentWaterSurfaceZ();

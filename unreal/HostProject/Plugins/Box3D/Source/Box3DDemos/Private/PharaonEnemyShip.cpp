@@ -41,9 +41,12 @@ APharaonEnemyShip::APharaonEnemyShip()
 void APharaonEnemyShip::BeginPlay()
 {
 	Super::BeginPlay();
-	if (HullArmor)
+	const bool bArmorInitialized = HullArmor && HullArmor->InitializeArmor(this);
+	if (!bArmorInitialized)
 	{
-		HullArmor->InitializeArmor(this);
+		UE_LOG(LogPharaon, Warning,
+			TEXT("ENEMY MODULAR ARMOR FAILED TO INITIALIZE on %s; verify HullArmor, Body, panel mesh fallback and hull bounds"),
+			*GetName());
 	}
 	if (bUseGeometryCollectionFractureCompatibility)
 	{

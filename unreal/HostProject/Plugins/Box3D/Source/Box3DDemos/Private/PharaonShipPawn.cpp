@@ -702,6 +702,16 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 		return; // below the breach floor: no structural damage
 	}
 
+	// A round may overlap more than one hull shape in the same dispatch, or retain
+	// enough speed to re-impact later. Only its first accepted STRUCTURAL hit may
+	// book effects, breach, flooding, damage and subclass armor. Sail/deck-part
+	// classification and below-threshold taps deliberately returned before this.
+	APharaonCannonball* Cannonball = Cast<APharaonCannonball>(OtherActor);
+	if (Cannonball && !Cannonball->TryClaimStructuralImpact())
+	{
+		return;
+	}
+
 	// Below the waterline? Read the SAME surface the buoyancy/flooding use, on the
 	// deterministic sim clock, so "takes on water" agrees with the flood model.
 	bool bBelowWaterline = false;
@@ -813,6 +823,14 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 	// compartment (or immediately on a tier-3). The breach/flood/damage above is the
 	// single "affecting the ship" booking — the hook must NOT re-book any of it.
 	OnHullHitProcessed(ImpactPoint, LocalPoint, ImpactNormal, Tier, ImpactorVelCmS, OtherActor);
+
+	// Contact/hit delegates are dispatched after Box3D stepping. Keep the actor
+	// valid until the whole event batch finishes; its lifetime claim blocks any
+	// duplicate callbacks, and Tick retires it outside event routing.
+	if (Cannonball)
+	{
+		Cannonball->RetireAfterStructuralImpact();
+	}
 }
 
 UBox3DWorldSubsystem* APharaonShipPawn::GetSubsystem() const

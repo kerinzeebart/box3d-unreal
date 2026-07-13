@@ -121,6 +121,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Pharaon|Shot")
 	float ComputeMassKg() const;
 
+	/** Claim this round's one accepted structural impact. Sail/deck
+	 *  classification and harmless taps do not claim it. */
+	bool TryClaimStructuralImpact();
+
+	/** Retire a structurally spent round on its next actor tick, outside Box3D
+	 *  event dispatch. The lifetime claim already blocks duplicate hit events. */
+	void RetireAfterStructuralImpact();
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -140,4 +148,6 @@ private:
 	float LifeSeconds = 0.0f;
 	bool bWasAboveWater = true;
 	bool bSplashSpawned = false;
+	bool bStructuralImpactClaimed = false;
+	bool bRetireAfterStructuralImpact = false;
 };
