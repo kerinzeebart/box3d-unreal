@@ -125,8 +125,9 @@ public:
 	 *  classification and harmless taps do not claim it. */
 	bool TryClaimStructuralImpact();
 
-	/** Retire a structurally spent round on its next actor tick, outside Box3D
-	 *  event dispatch. The lifetime claim already blocks duplicate hit events. */
+	/** Retire a structurally spent round at the current step's post-event boundary.
+	 *  The actor remains valid through the complete hit/sensor event batch, then its
+	 *  Box3D body is removed before a catch-up fixed step can simulate it again. */
 	void RetireAfterStructuralImpact();
 
 protected:
@@ -136,10 +137,13 @@ protected:
 private:
 	void ApplyShotSetup();
 	void HandlePreStep(class UBox3DWorldSubsystem& InSubsystem, int64 StepIndex);
+	void HandleStructuralRetirement(class UBox3DWorldSubsystem& InSubsystem, int64 StepIndex);
+	void UnbindStructuralRetirement();
 	double GetCurrentWaterSurfaceZ() const;
 	void SpawnWaterSplash(double SurfaceZ);
 
 	FDelegateHandle PreStepHandle;
+	FDelegateHandle StructuralRetirementHandle;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UClass> ResolvedSplashClass;
@@ -149,5 +153,5 @@ private:
 	bool bWasAboveWater = true;
 	bool bSplashSpawned = false;
 	bool bStructuralImpactClaimed = false;
-	bool bRetireAfterStructuralImpact = false;
+	bool bStructuralRetirementScheduled = false;
 };

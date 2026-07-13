@@ -110,6 +110,7 @@ void APharaonCannonball::BeginPlay()
 
 void APharaonCannonball::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	UnbindStructuralRetirement();
 	if (PreStepHandle.IsValid())
 	{
 		if (UWorld* World = GetWorld())
@@ -157,7 +158,52 @@ bool APharaonCannonball::TryClaimStructuralImpact()
 
 void APharaonCannonball::RetireAfterStructuralImpact()
 {
-	bRetireAfterStructuralImpact = true;
+	if (bStructuralRetirementScheduled)
+	{
+		return;
+	}
+	bStructuralRetirementScheduled = true;
+
+	if (UWorld* World = GetWorld())
+	{
+		if (UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>())
+		{
+			StructuralRetirementHandle = Subsystem->OnPostStep.AddUObject(
+				this, &APharaonCannonball::HandleStructuralRetirement);
+			return;
+		}
+	}
+
+	// Tests/tools can invoke structural routing in a world without a Box3D
+	// subsystem. There is no fixed-step event batch to preserve in that case.
+	Destroy();
+}
+
+void APharaonCannonball::HandleStructuralRetirement(
+	UBox3DWorldSubsystem& InSubsystem, int64 /*StepIndex*/)
+{
+	if (StructuralRetirementHandle.IsValid())
+	{
+		InSubsystem.OnPostStep.Remove(StructuralRetirementHandle);
+		StructuralRetirementHandle.Reset();
+	}
+	Destroy();
+}
+
+void APharaonCannonball::UnbindStructuralRetirement()
+{
+	if (!StructuralRetirementHandle.IsValid())
+	{
+		return;
+	}
+	if (UWorld* World = GetWorld())
+	{
+		if (UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>())
+		{
+			Subsystem->OnPostStep.Remove(StructuralRetirementHandle);
+		}
+	}
+	StructuralRetirementHandle.Reset();
 }
 
 double APharaonCannonball::GetCurrentWaterSurfaceZ() const
@@ -193,12 +239,6 @@ void APharaonCannonball::SpawnWaterSplash(double SurfaceZ)
 void APharaonCannonball::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (bRetireAfterStructuralImpact)
-	{
-		Destroy();
-		return;
-	}
-
 	LifeSeconds += DeltaSeconds;
 	const double SurfaceZ = GetCurrentWaterSurfaceZ();
 	const bool bAboveWater = GetActorLocation().Z > SurfaceZ;

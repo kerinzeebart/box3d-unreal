@@ -826,7 +826,7 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 
 	// Contact/hit delegates are dispatched after Box3D stepping. Keep the actor
 	// valid until the whole event batch finishes; its lifetime claim blocks any
-	// duplicate callbacks, and Tick retires it outside event routing.
+	// duplicate callbacks, then OnPostStep retires it before a catch-up step.
 	if (Cannonball)
 	{
 		Cannonball->RetireAfterStructuralImpact();

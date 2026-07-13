@@ -89,6 +89,8 @@ bool FPharaonHullArmorInitializationTest::RunTest( const FString& Parameters )
 	TestNotNull( TEXT( "Armor component" ), Enemy->HullArmor.Get() );
 	if ( Enemy->HullArmor )
 	{
+		const TArray<FPharaonArmorPanelDefinition> Layout =
+			UPharaonHullArmorComponent::BuildPanelLayout( Enemy->KeelHalfExtent );
 		TestEqual( TEXT( "Attached armor panels" ), Enemy->HullArmor->GetAttachedPanelCount(), 24 );
 		TestEqual( TEXT( "No detached armor" ), Enemy->HullArmor->GetDetachedPanelCount(), 0 );
 		for ( int32 Index = 0; Index < 24; ++Index )
@@ -97,8 +99,48 @@ bool FPharaonHullArmorInitializationTest::RunTest( const FString& Parameters )
 			TestNotNull( *FString::Printf( TEXT( "Panel %d visual" ), Index ), Visual );
 			if ( Visual )
 			{
-				TestFalse( TEXT( "Attached panel has no collision" ),
-						   Visual->GetCollisionEnabled() != ECollisionEnabled::NoCollision );
+				TestTrue( TEXT( "Attached panel is registered" ), Visual->IsRegistered() );
+				TestTrue( TEXT( "Attached panel follows authoritative body" ), Visual->GetAttachParent() == Enemy->Body );
+				TestNotNull( TEXT( "Attached panel has a mesh" ), Visual->GetStaticMesh().Get() );
+				TestTrue( TEXT( "Attached panel has no collision" ),
+						  Visual->GetCollisionEnabled() == ECollisionEnabled::NoCollision );
+				TestFalse( TEXT( "Attached panel overlap generation is disabled" ), Visual->GetGenerateOverlapEvents() );
+				TestFalse( TEXT( "Attached panel transform is finite" ), Visual->GetRelativeTransform().ContainsNaN() );
+				const FVector RelativeScale = Visual->GetRelativeScale3D();
+				TestTrue( TEXT( "Attached panel has finite positive scale" ),
+						  FMath::IsFinite( RelativeScale.X ) && FMath::IsFinite( RelativeScale.Y ) &&
+						  FMath::IsFinite( RelativeScale.Z ) &&
+						  RelativeScale.GetMin() > 0.0 );
+				if ( Layout.IsValidIndex( Index ) )
+				{
+					TestTrue( TEXT( "Attached panel uses deterministic relative location" ),
+						Visual->GetRelativeLocation().Equals( Layout[Index].LocalTransform.GetLocation() ) );
+					TestTrue( TEXT( "Attached panel uses deterministic relative rotation" ),
+						Visual->GetRelativeRotation().Equals( Layout[Index].LocalTransform.Rotator() ) );
+				}
+			}
+		}
+
+		if ( Layout.Num() == 24 )
+		{
+			const int32 UpperIndex = Layout.IndexOfByPredicate(
+				[]( const FPharaonArmorPanelDefinition& Panel ) { return Panel.bUpper; } );
+			const int32 LowerIndex = Layout.IndexOfByPredicate(
+				[]( const FPharaonArmorPanelDefinition& Panel ) { return !Panel.bUpper; } );
+			if ( Layout.IsValidIndex( UpperIndex ) && Layout.IsValidIndex( LowerIndex ) )
+			{
+				const FTransform BodyTransform = Enemy->Body->GetComponentTransform();
+				const FVector UpperImpact = BodyTransform.TransformPosition( Layout[UpperIndex].LocalTransform.GetLocation() );
+				const FVector LowerImpact = BodyTransform.TransformPosition( Layout[LowerIndex].LocalTransform.GetLocation() );
+				TestEqual( TEXT( "Initial upper panel releases on one light hit" ),
+					Enemy->HullArmor->ApplyCannonImpact( UpperImpact, FVector( 0.0, -1.0, 0.0 ), 1,
+						FVector::ZeroVector, FVector::ZeroVector ), 1 );
+				TestEqual( TEXT( "Initial lower panel survives one light hit" ),
+					Enemy->HullArmor->ApplyCannonImpact( LowerImpact, FVector( 0.0, -1.0, 0.0 ), 1,
+						FVector::ZeroVector, FVector::ZeroVector ), 0 );
+				TestTrue( TEXT( "Lower visual remains after its first light hit" ),
+					Enemy->HullArmor->GetAttachedVisual( LowerIndex ) &&
+					Enemy->HullArmor->GetAttachedVisual( LowerIndex )->IsVisible() );
 			}
 		}
 	}
@@ -120,6 +162,10 @@ bool FPharaonHullArmorLayoutTest::RunTest( const FString& Parameters )
 	TestEqual( TEXT( "Stern count" ), CountFace( Layout, EPharaonArmorFace::Stern ), 4 );
 	TestEqual( TEXT( "Upper count" ), CountUpper( Layout, true ), 12 );
 	TestEqual( TEXT( "Lower count" ), CountUpper( Layout, false ), 12 );
+	if ( Layout.Num() != 24 )
+	{
+		return false;
+	}
 	TestTrue( TEXT( "Port occupies first index range" ),
 			  Layout[0].Face == EPharaonArmorFace::Port && Layout[7].Face == EPharaonArmorFace::Port );
 	TestTrue( TEXT( "Starboard occupies second index range" ),
@@ -153,17 +199,36 @@ bool FPharaonHullArmorSelectionTest::RunTest( const FString& Parameters )
 	{
 		Health.Add( Panel.bUpper ? 1 : 2 );
 	}
+	if ( Layout.Num() != 24 || Health.Num() != Layout.Num() )
+	{
+		AddError( TEXT( "Selection fixture requires the complete 24-panel layout" ) );
+		return false;
+	}
+
+	for ( int32 RequestedCount = 0; RequestedCount <= 2; ++RequestedCount )
+	{
+		const TArray<int32> Capped = UPharaonHullArmorComponent::SelectNearestPanels(
+			Layout, Health, Layout[5].LocalTransform.GetLocation(), RequestedCount );
+		TestEqual( *FString::Printf( TEXT( "Selection honors explicit cap %d" ), RequestedCount ),
+			Capped.Num(), RequestedCount );
+	}
 
 	const TArray<int32> Selected =
 		UPharaonHullArmorComponent::SelectNearestPanels( Layout, Health, Layout[5].LocalTransform.GetLocation(), 3 );
 	TestEqual( TEXT( "Three selected" ), Selected.Num(), 3 );
-	TestEqual( TEXT( "Exact nearest first" ), Selected[0], 5 );
+	if ( Selected.Num() > 0 )
+	{
+		TestEqual( TEXT( "Exact nearest first" ), Selected[0], 5 );
+	}
 
 	Health[5] = 0;
 	const TArray<int32> WithoutReleased =
 		UPharaonHullArmorComponent::SelectNearestPanels( Layout, Health, Layout[5].LocalTransform.GetLocation(), 5 );
 	TestEqual( TEXT( "Selection clamps to three" ), WithoutReleased.Num(), 3 );
-	TestNotEqual( TEXT( "Released panel is filtered" ), WithoutReleased[0], 5 );
+	if ( WithoutReleased.Num() > 0 )
+	{
+		TestNotEqual( TEXT( "Released panel is filtered" ), WithoutReleased[0], 5 );
+	}
 
 	TArray<FPharaonArmorPanelDefinition> TiedLayout;
 	TiedLayout.AddDefaulted( 2 );
@@ -173,7 +238,10 @@ bool FPharaonHullArmorSelectionTest::RunTest( const FString& Parameters )
 	TiedLayout[1].LocalTransform.SetLocation( FVector( -10.0, 0.0, 0.0 ) );
 	const TArray<int32> TiedSelection =
 		UPharaonHullArmorComponent::SelectNearestPanels( TiedLayout, { 1, 1 }, FVector::ZeroVector, 2 );
-	TestEqual( TEXT( "Equal distance sorts by panel index" ), TiedSelection[0], 1 );
+	if ( TestEqual( TEXT( "Tie fixture returns two panels" ), TiedSelection.Num(), 2 ) )
+	{
+		TestEqual( TEXT( "Equal distance sorts by panel index" ), TiedSelection[0], 1 );
+	}
 
 	return true;
 }

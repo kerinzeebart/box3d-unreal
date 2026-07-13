@@ -127,6 +127,87 @@ namespace
 		}
 		return Ball;
 	}
+
+	struct FStructuralRetirementOutcome
+	{
+		int32 Breaches = 0;
+		int32 DetachedPanels = 0;
+		int32 ContactHitEvents = 0;
+		int32 ValidRoundFollowingPreSteps = 0;
+		bool bRoundRetired = false;
+		FVector EnemyVelocity = FVector::ZeroVector;
+	};
+
+	FStructuralRetirementOutcome RunStructuralRetirementScenario(bool bBatched)
+	{
+		UWorld* World = MakeEnemyPlayWorld(bBatched
+			? TEXT("PharaonStructuralRetirementBatched")
+			: TEXT("PharaonStructuralRetirementSequential"));
+		FStructuralRetirementOutcome Outcome;
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		APharaonEnemyShip* Enemy = SpawnEnemy(World, FVector(0.0, 0.0, 60.0), 0.0f);
+		if (!Subsystem || !Enemy)
+		{
+			TearDownEnemyWorld(World);
+			return Outcome;
+		}
+		Enemy->bHasWaypoint = false;
+		Subsystem->Tick(DT);
+
+		const FTransform Pose = Enemy->Body->GetCurrentFixedStepTransform();
+		const FVector UpperLocal(0.0, Enemy->KeelHalfExtent.Y + 120.0, Enemy->KeelHalfExtent.Z * 0.5);
+		APharaonCannonball* Ball = SpawnArmorRound(
+			World, Pose.TransformPosition(UpperLocal), FVector(0.0, -1200.0, 0.0));
+		if (!Ball)
+		{
+			TearDownEnemyWorld(World);
+			return Outcome;
+		}
+
+		const FDelegateHandle ContactHandle = Subsystem->OnContactEvents.AddLambda(
+			[&Outcome](UBox3DWorldSubsystem&, const b3ContactEvents& Events)
+			{
+				Outcome.ContactHitEvents += Events.hitCount;
+			});
+		const FDelegateHandle PreStepHandle = Subsystem->OnPreStep.AddLambda(
+			[Enemy, Ball, &Outcome](UBox3DWorldSubsystem&, int64)
+			{
+				if (Enemy->GetHullBreachCount() > 0 && IsValid(Ball))
+				{
+					++Outcome.ValidRoundFollowingPreSteps;
+				}
+			});
+
+		constexpr int32 FixedSteps = 15;
+		if (bBatched)
+		{
+			Subsystem->Tick(DT * FixedSteps);
+			if (IsValid(Ball))
+			{
+				Ball->Tick(DT * FixedSteps);
+			}
+		}
+		else
+		{
+			for (int32 Step = 0; Step < FixedSteps; ++Step)
+			{
+				Subsystem->Tick(DT);
+				if (IsValid(Ball))
+				{
+					Ball->Tick(DT);
+				}
+			}
+		}
+
+		Subsystem->OnContactEvents.Remove(ContactHandle);
+		Subsystem->OnPreStep.Remove(PreStepHandle);
+		Outcome.Breaches = Enemy->GetHullBreachCount();
+		Outcome.DetachedPanels = Enemy->GetDetachedArmorPanelCount();
+		Outcome.bRoundRetired = !IsValid(Ball);
+		Outcome.EnemyVelocity = Enemy->Body->GetLinearVelocity();
+		TearDownEnemyWorld(World);
+		return Outcome;
+	}
 }
 
 // Hull chunk selection must never collapse an arbitrary large section of the
@@ -585,10 +666,39 @@ bool FPharaonCannonArmorDispatchTest::RunTest(const FString& Parameters)
 			Sub->Tick(DT);
 		}
 		bOk &= TestEqual(TEXT("Later hit events cannot re-book the spent round"), Enemy->GetHullBreachCount(), 1);
-		Ball->Tick(DT);
-		bOk &= TestFalse(TEXT("Spent round retires after event dispatch"), IsValid(Ball));
+		bOk &= TestFalse(TEXT("Spent round retires at the hit step's post-event boundary"), IsValid(Ball));
 	}
 	TearDownEnemyWorld(World);
+	return bOk;
+}
+
+// A structural round retires at the same fixed-step boundary whether the engine
+// delivers one fixed step per frame or a hitch causes all remaining steps to run
+// in one accumulator batch. It cannot survive into the next pre-step or alter the
+// later contact/impulse outcome solely because frame pacing changed.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPharaonStructuralRetirementPacingTest,
+	"Box3D.Pharaon.StructuralRoundRetirementIsPacingIndependent", PharaonEnemyTestFlags)
+bool FPharaonStructuralRetirementPacingTest::RunTest(const FString& Parameters)
+{
+	const FStructuralRetirementOutcome Sequential = RunStructuralRetirementScenario(false);
+	const FStructuralRetirementOutcome Batched = RunStructuralRetirementScenario(true);
+
+	bool bOk = true;
+	bOk &= TestEqual(TEXT("Sequential structural hit books one breach"), Sequential.Breaches, 1);
+	bOk &= TestEqual(TEXT("Batched structural hit books one breach"), Batched.Breaches, Sequential.Breaches);
+	bOk &= TestEqual(TEXT("Sequential structural hit releases one panel"), Sequential.DetachedPanels, 1);
+	bOk &= TestEqual(TEXT("Batched structural hit releases the same panel count"),
+		Batched.DetachedPanels, Sequential.DetachedPanels);
+	bOk &= TestTrue(TEXT("Sequential round retires"), Sequential.bRoundRetired);
+	bOk &= TestTrue(TEXT("Batched round retires"), Batched.bRoundRetired);
+	bOk &= TestEqual(TEXT("Sequential round never enters a later fixed step"),
+		Sequential.ValidRoundFollowingPreSteps, 0);
+	bOk &= TestEqual(TEXT("Batched round never enters a later fixed step"),
+		Batched.ValidRoundFollowingPreSteps, Sequential.ValidRoundFollowingPreSteps);
+	bOk &= TestEqual(TEXT("Contact hit count is independent of fixed-step batching"),
+		Batched.ContactHitEvents, Sequential.ContactHitEvents);
+	bOk &= TestTrue(TEXT("Enemy impulse outcome is independent of fixed-step batching"),
+		Batched.EnemyVelocity.Equals(Sequential.EnemyVelocity, 0.1));
 	return bOk;
 }
 
