@@ -28,6 +28,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
 
 static constexpr EAutomationTestFlags PharaonGameplayTestFlags =
@@ -128,10 +129,13 @@ bool FPharaonInfiniteAmmoPlayerOnlyTest::RunTest(const FString& Parameters)
 
 		Player->Resources->SetAmmo(8);
 		Enemy->Resources->SetAmmo(8);
+		APlayerController* Controller = World->SpawnActor<APlayerController>();
+		if (!TestNotNull(TEXT("Player controller"), Controller)) { TearDownWorld(World); return false; }
+		Controller->Possess(Player);
 		APharaonGameMode* Director = World->SpawnActor<APharaonGameMode>();
 		if (!TestNotNull(TEXT("Director"), Director)) { TearDownWorld(World); return false; }
 		Director->PatrolDuration = 1.0e6f;
-		Director->BeginMission(Player);
+		Director->BeginMission(Enemy); // stale authored/director reference must not override possession
 
 		bOk &= TestTrue(TEXT("Mission player has infinite ammo"), Player->Resources->IsAmmoInfinite());
 		bOk &= TestFalse(TEXT("Enemy magazine stays finite"), Enemy->Resources->IsAmmoInfinite());

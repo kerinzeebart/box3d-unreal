@@ -44,6 +44,17 @@ APharaonGameMode::APharaonGameMode()
 void APharaonGameMode::BeginMission(APharaonShipPawn* InShip)
 {
 	Ship = InShip;
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<APlayerController> It(World); It; ++It)
+		{
+			if (APharaonShipPawn* PossessedShip = Cast<APharaonShipPawn>(It->GetPawn()))
+			{
+				Ship = PossessedShip;
+				break;
+			}
+		}
+	}
 	CurrentWave = 0;
 	StateTimer = 0.0f;
 	ShipCapsizeTimer = 0.0f;
