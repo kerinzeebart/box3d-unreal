@@ -30,6 +30,8 @@ public class Box3DDemos : ModuleRules
 			"Box3DWater",
 			"EnhancedInput",
 			"InputCore",
+			// Cosmetic followers of Box3D cannon and hull-impact events.
+			"Niagara",
 			// The hostile man-o'-war's hull is a fractured Geometry Collection
 			// (APharaonEnemyShip), mounted render-only on its Box3D body and
 			// blown apart chunk-by-chunk. UGeometryCollectionComponent lives in

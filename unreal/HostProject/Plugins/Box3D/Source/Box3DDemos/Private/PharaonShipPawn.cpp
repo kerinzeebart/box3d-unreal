@@ -28,6 +28,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/PackageName.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "UObject/ConstructorHelpers.h"
 
 #include "EnhancedInputComponent.h"
@@ -46,6 +48,41 @@ namespace
 	{
 		static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 		return CubeFinder.Succeeded() ? CubeFinder.Object : nullptr;
+	}
+
+	UNiagaraSystem* GetPharaonMuzzleFlash()
+	{
+		static TSoftObjectPtr<UNiagaraSystem> System(FSoftObjectPath(
+			TEXT("/Game/NiagaraExamples/FX_Weapons/MuzzleFlashes/NS_MuzzleFlash.NS_MuzzleFlash")));
+		return IsRunningCommandlet() ? nullptr : System.LoadSynchronous();
+	}
+
+	UNiagaraSystem* GetPharaonWoodImpact()
+	{
+		static TSoftObjectPtr<UNiagaraSystem> System(FSoftObjectPath(
+			TEXT("/Game/NiagaraExamples/FX_Weapons/Impacts/NS_Impact_Wood.NS_Impact_Wood")));
+		return IsRunningCommandlet() ? nullptr : System.LoadSynchronous();
+	}
+
+	UNiagaraSystem* GetPharaonUnderwaterBurst()
+	{
+		static TSoftObjectPtr<UNiagaraSystem> System(FSoftObjectPath(
+			TEXT("/Game/NiagaraExamples/FX_Misc/NS_Bubble_Burst.NS_Bubble_Burst")));
+		return IsRunningCommandlet() ? nullptr : System.LoadSynchronous();
+	}
+
+	void SpawnPharaonEffect(UObject* WorldContext, UNiagaraSystem* System,
+		const FVector& Location, const FVector& Direction, float Scale)
+	{
+		if (!WorldContext || !System)
+		{
+			return;
+		}
+		const FRotator Rotation = Direction.IsNearlyZero()
+			? FRotator::ZeroRotator : Direction.Rotation();
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+			WorldContext, System, Location, Rotation, FVector(Scale), true, true,
+			ENCPoolMethod::AutoRelease, true);
 	}
 }
 
@@ -675,6 +712,16 @@ void APharaonShipPawn::HandleHullHit(AActor* OtherActor, FVector ImpactPoint, FV
 		bBelowWaterline = double(ImpactPoint.Z) < Buoyancy->GetWaterSurfaceZ(ImpactPoint, SimTime);
 	}
 
+	// Cosmetic followers only: physical fragments and their water response remain
+	// entirely Box3D-driven. Scale the burst by the already accepted damage tier.
+	const float EffectScale = FMath::Lerp(0.35f, 0.75f, float(Tier - 1) / 2.0f);
+	SpawnPharaonEffect(this, GetPharaonWoodImpact(), ImpactPoint, ImpactNormal, EffectScale);
+	if (bBelowWaterline)
+	{
+		SpawnPharaonEffect(this, GetPharaonUnderwaterBurst(), ImpactPoint,
+			FVector::UpVector, EffectScale);
+	}
+
 	// Debris inherits the impactor's velocity; its momentum also books the hull
 	// damage on the existing lose-condition meter (mass * closing speed).
 	FVector ImpactorVelCmS = FVector::ZeroVector;
@@ -1122,6 +1169,7 @@ int32 APharaonShipPawn::FireSalvo(int32 Side, bool bBallistic, const FVector& Wo
 		Ball->Body->InitialLinearVelocity =
 			MuzzleDir * MuzzleSpeedCmS + (bBallistic ? FVector::ZeroVector : ShipVel);
 		Ball->FinishSpawning(BallXf);
+		SpawnPharaonEffect(this, GetPharaonMuzzleFlash(), MuzzleWorld, MuzzleDir, 0.4f);
 
 		// Newton's third law, uncheated: the hull absorbs the round's launch
 		// momentum at the gunport, up at gun-deck height — the recoil heel of a
@@ -1222,6 +1270,7 @@ bool APharaonShipPawn::FireOneGun(int32 Side, int32 GunIndex, const FVector& Muz
 	// ballistic solution lands where the player aimed regardless of the ship's way.
 	Ball->Body->InitialLinearVelocity = Dir * MuzzleSpeedCmS;
 	Ball->FinishSpawning(BallXf);
+	SpawnPharaonEffect(this, GetPharaonMuzzleFlash(), MuzzleWorld, Dir, 0.4f);
 
 	// Newton's third law: the hull absorbs the round's launch momentum at the gunport.
 	const float BallMomentum = Ball->ComputeMassKg() * MuzzleSpeedCmS;
