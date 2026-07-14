@@ -8,6 +8,7 @@
 
 class UBox3DBodyComponent;
 class UBox3DSphereShapeComponent;
+class UNiagaraSystem;
 class UStaticMesh;
 class UStaticMeshComponent;
 
@@ -94,6 +95,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot|Splash", meta = (ClampMin = "0.1"))
 	float SplashLifeSeconds = 3.0f;
 
+	/** Showcase-only one-shot explosion burst at the strike point when the round
+	 *  makes an ACCEPTED structural hull impact (a claimed hit — sail/deck taps and
+	 *  water crossings do not fire it; the splash ripple already covers water).
+	 *  Null-safe and pack-gated exactly like SplashActorClass: HostProject/CI has
+	 *  no NiagaraExamples pack, so it resolves to null and spawns nothing. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot|Impact")
+	TSoftObjectPtr<UNiagaraSystem> ImpactExplosionFX;
+
+	/** Uniform scale applied to the spawned explosion system. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot|Impact", meta = (ClampMin = "0.1"))
+	float ImpactExplosionScale = 1.0f;
+
 	/** Depth below the waterline at which a sunk round despawns, cm. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon|Shot", meta = (ClampMin = "0"))
 	float DespawnDepthBelowWater = 1500.0f;
@@ -141,12 +154,16 @@ private:
 	void UnbindStructuralRetirement();
 	double GetCurrentWaterSurfaceZ() const;
 	void SpawnWaterSplash(double SurfaceZ);
+	void SpawnImpactExplosion();
 
 	FDelegateHandle PreStepHandle;
 	FDelegateHandle StructuralRetirementHandle;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UClass> ResolvedSplashClass;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> ResolvedImpactFX;
 
 	float MomentumIntoStep = 0.0f;
 	float LifeSeconds = 0.0f;

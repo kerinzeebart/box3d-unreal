@@ -12,6 +12,8 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Misc/PackageName.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "UObject/ConstructorHelpers.h"
 
 APharaonCannonball::APharaonCannonball()
@@ -47,6 +49,11 @@ APharaonCannonball::APharaonCannonball()
 		TEXT("/Game/PharaonAssets/Meshes/Props/SM_Pirate_Cannon_Ball_00.SM_Pirate_Cannon_Ball_00")));
 	SplashActorClass = TSoftClassPtr<AActor>(FSoftObjectPath(
 		TEXT("/Game/CartoonWaterShader/Blueprints/CartoonWaterBlueprints/BP_WaterRipple_Ocean.BP_WaterRipple_Ocean_C")));
+
+	// Showcase impact burst: the gallery's large explosion, pack-gated like the
+	// splash above (resolves to null wherever NiagaraExamples is absent).
+	ImpactExplosionFX = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(
+		TEXT("/Game/NiagaraExamples/FX_Explosions/NS_Explosion.NS_Explosion")));
 
 	ApplyShotSetup();
 }
@@ -92,6 +99,16 @@ void APharaonCannonball::BeginPlay()
 		if (!PackageName.IsEmpty() && FPackageName::DoesPackageExist(PackageName))
 		{
 			ResolvedSplashClass = SplashActorClass.LoadSynchronous();
+		}
+	}
+
+	// Same pack-gated resolve for the impact explosion (null where the pack is absent).
+	if (!ImpactExplosionFX.IsNull())
+	{
+		const FString PackageName = ImpactExplosionFX.ToSoftObjectPath().GetLongPackageName();
+		if (!PackageName.IsEmpty() && FPackageName::DoesPackageExist(PackageName))
+		{
+			ResolvedImpactFX = ImpactExplosionFX.LoadSynchronous();
 		}
 	}
 	bWasAboveWater = GetActorLocation().Z > GetCurrentWaterSurfaceZ();
@@ -164,6 +181,11 @@ void APharaonCannonball::RetireAfterStructuralImpact()
 	}
 	bStructuralRetirementScheduled = true;
 
+	// Cosmetic burst at the strike point. Fires exactly once — a round claims a
+	// single structural impact — and before retirement, while GetActorLocation()
+	// still reads the hull contact point.
+	SpawnImpactExplosion();
+
 	if (UWorld* World = GetWorld())
 	{
 		if (UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>())
@@ -234,6 +256,21 @@ void APharaonCannonball::SpawnWaterSplash(double SurfaceZ)
 	{
 		Splash->SetLifeSpan(FMath::Max(SplashLifeSeconds, 0.1f));
 	}
+}
+
+void APharaonCannonball::SpawnImpactExplosion()
+{
+	UWorld* World = GetWorld();
+	if (!World || !ResolvedImpactFX)
+	{
+		return;
+	}
+	// Auto-destroying, self-owned system: it outlives the round (which retires this
+	// same step) and cleans itself up when the effect completes.
+	UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+		World, ResolvedImpactFX, GetActorLocation(), GetActorRotation(),
+		FVector(FMath::Max(ImpactExplosionScale, 0.1f)), /*bAutoDestroy*/ true,
+		/*bAutoActivate*/ true);
 }
 
 void APharaonCannonball::Tick(float DeltaSeconds)
