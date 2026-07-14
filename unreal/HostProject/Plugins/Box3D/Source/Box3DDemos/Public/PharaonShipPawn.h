@@ -21,6 +21,7 @@ class APharaonCannonball;
 class APharaonDamageNumber;
 class APharaonSalvage;
 class UPharaonResourceComponent;
+class UPharaonSinkMeterComponent;
 class UInputMappingContext;
 class UMaterialInterface;
 class UInputAction;
@@ -161,6 +162,15 @@ public:
 	 *  SampleGridBeam) so each flooded compartment actually loses displacement. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
 	TObjectPtr<UBox3DFloodingComponent> Flooding;
+
+	/** Floating flood-to-sink meter that hovers over the hull and fills as she
+	 *  founders. Screen-space, auto-hides while dry. Cosmetic. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Pharaon")
+	TObjectPtr<UPharaonSinkMeterComponent> SinkMeter;
+
+	/** Height (cm) above the body origin at which the sink meter floats. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Pharaon", meta = (ClampMin = "0"))
+	float SinkMeterHeightCm = 900.0f;
 
 	/** Pooled, deterministic splinter debris thrown by hull hits (small wooden
 	 *  planks/boards/sticks; floats on the water). */

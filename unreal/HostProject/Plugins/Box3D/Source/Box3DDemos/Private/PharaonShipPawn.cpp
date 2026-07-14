@@ -7,6 +7,7 @@
 #include "PharaonMeshFit.h"
 #include "PharaonResourceComponent.h"
 #include "PharaonSalvage.h"
+#include "PharaonSinkMeterComponent.h"
 
 #include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
@@ -220,6 +221,13 @@ APharaonShipPawn::APharaonShipPawn()
 	// compartment actually sheds displacement. Debris throws pooled splinters on
 	// every breach. Both are plain actor components (no scene attachment).
 	Flooding = CreateDefaultSubobject<UBox3DFloodingComponent>(TEXT("Flooding"));
+
+	// Floating flood-to-sink meter hovering over the hull: screen-space, auto-hides
+	// while dry, fills as she founders. Reads Flooding on tick; drives no gameplay.
+	SinkMeter = CreateDefaultSubobject<UPharaonSinkMeterComponent>(TEXT("SinkMeter"));
+	SinkMeter->SetupAttachment(Body);
+	SinkMeter->SetRelativeLocation(FVector(0.0, 0.0, double(SinkMeterHeightCm)));
+
 	Debris = CreateDefaultSubobject<UBox3DDebrisPoolComponent>(TEXT("Debris"));
 	// Long splinter planks (vs the pool's 30 cm default): hull hits need to READ
 	// at ship-combat camera distances or the whole breach pipeline looks inert.
