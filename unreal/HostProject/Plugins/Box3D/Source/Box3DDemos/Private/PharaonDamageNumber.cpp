@@ -40,7 +40,11 @@ APharaonDamageNumber* APharaonDamageNumber::SpawnAtImpact(UWorld* World, const F
 		return nullptr;
 	}
 
-	Number->SpawnLocation = WorldPoint;
+	// Lift the number above the raw impact so it clears the NS_Explosion smoke that
+	// now bursts at the same point; it then rises RiseCm further over its life.
+	const FVector SpawnPoint = WorldPoint + FVector(0.0, 0.0, double(Number->SpawnHeightOffsetCm));
+	Number->SetActorLocation(SpawnPoint);
+	Number->SpawnLocation = SpawnPoint;
 
 	// Tier-scaled world text height; bigger hits read bigger.
 	const int32 Idx = FMath::Clamp(Tier - 1, 0, 2);
@@ -71,14 +75,17 @@ void APharaonDamageNumber::FaceCamera()
 	{
 		return; // headless / no local camera: leave as spawned (cosmetic)
 	}
-	// UTextRenderComponent draws on its local +X->right / +Z->up plane facing -X, so
-	// point the text's forward (−X) at the camera by facing +X away from it.
+	// Billboard the number at the camera: point the text's readable (+X) face
+	// straight at the camera and keep it upright. FVector::Rotation() yields a
+	// yaw/pitch-only rotator (roll = 0), so the glyphs always read head-on and never
+	// mirror or tilt regardless of view angle — the old MakeFromX(-ToCam) faced the
+	// text AWAY from the camera with an arbitrary roll, which mirrored/skewed it.
 	const FVector ToCam = PC->PlayerCameraManager->GetCameraLocation() - GetActorLocation();
 	if (ToCam.IsNearlyZero())
 	{
 		return;
 	}
-	SetActorRotation(FRotationMatrix::MakeFromX(-ToCam.GetSafeNormal()).Rotator());
+	SetActorRotation(ToCam.Rotation());
 }
 
 void APharaonDamageNumber::Tick(float DeltaSeconds)
@@ -91,6 +98,15 @@ void APharaonDamageNumber::Tick(float DeltaSeconds)
 
 	// Rise over life; fade opacity out via the text alpha in the last stretch.
 	SetActorLocation(SpawnLocation + FVector(0.0, 0.0, double(RiseCm) * T));
+
+	// Pop-in punch: ease the text scale from small up to full as it appears, so a
+	// hit reads with a satisfying snap. Cosmetic only (engine wall-clock).
+	if (PopInSeconds > KINDA_SMALL_NUMBER)
+	{
+		const float PopT = FMath::Clamp(Age / PopInSeconds, 0.0f, 1.0f);
+		SetActorScale3D(FVector(FMath::InterpEaseOut(0.55f, 1.0f, PopT, 2.0f)));
+	}
+
 	if (Text)
 	{
 		FColor C = Text->TextRenderColor;
