@@ -56,10 +56,10 @@ namespace
 		int32& RunCount;
 	};
 
-	UWorld* MakeIsolatedGameWorld(const TCHAR* Name)
+	UWorld* MakeIsolatedWorld(EWorldType::Type WorldType, const TCHAR* Name)
 	{
-		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, Name);
-		FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+		UWorld* World = UWorld::CreateWorld(WorldType, false, Name);
+		FWorldContext& WorldContext = GEngine->CreateNewWorldContext(WorldType);
 		WorldContext.SetCurrentWorld(World);
 		World->InitializeActorsForPlay(FURL());
 		World->GetWorldSettings()->NotifyBeginPlay();
@@ -67,8 +67,18 @@ namespace
 		return World;
 	}
 
-	void DestroyIsolatedGameWorld(UWorld* World)
+	UWorld* MakeIsolatedGameWorld(const TCHAR* Name)
 	{
+		return MakeIsolatedWorld(EWorldType::Game, Name);
+	}
+
+	void DestroyIsolatedWorld(UWorld* World)
+	{
+		if (World->HasBegunPlay())
+		{
+			World->EndPlay(EEndPlayReason::EndPlayInEditor);
+		}
+
 		GEngine->DestroyWorldContext(World);
 		World->DestroyWorld(false);
 	}
@@ -100,7 +110,7 @@ bool FBox3DPrePhysicsTickTest::RunTest(const FString& Parameters)
 		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
 		if (!TestNotNull(TEXT("Subsystem exists"), Subsystem))
 		{
-			DestroyIsolatedGameWorld(World);
+			DestroyIsolatedWorld(World);
 			return false;
 		}
 
@@ -133,7 +143,40 @@ bool FBox3DPrePhysicsTickTest::RunTest(const FString& Parameters)
 		bOk &= TestTrue(TEXT("Solver pre-step runs after its explicit producer prerequisite"), bProducerRanBeforePreStep);
 	}
 
-	DestroyIsolatedGameWorld(World);
+	DestroyIsolatedWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DPIERecreateLifecycleTest, "Box3D.World.PIERecreateLifecycle", Box3DWorldTestFlags)
+bool FBox3DPIERecreateLifecycleTest::RunTest(const FString& Parameters)
+{
+	const int32 WorldCountBaseline = b3GetWorldCount();
+	bool bOk = true;
+	auto RunPIECycle = [this, &bOk, WorldCountBaseline](const TCHAR* Name)
+	{
+		UWorld* World = MakeIsolatedWorld(EWorldType::PIE, Name);
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(FString::Printf(TEXT("%s subsystem exists"), Name), Subsystem))
+		{
+			DestroyIsolatedWorld(World);
+			return;
+		}
+
+		const b3WorldId WorldId = Subsystem->GetBox3DWorldId();
+		bOk &= TestTrue(FString::Printf(TEXT("%s creates a native Box3D world"), Name), b3World_IsValid(WorldId));
+		bOk &= TestEqual(FString::Printf(TEXT("%s advances the native world count"), Name), b3GetWorldCount(), WorldCountBaseline + 1);
+
+		const int64 StepsBeforeTick = Subsystem->GetStepCount();
+		World->Tick(LEVELTICK_All, Subsystem->GetFixedTimeStep());
+		bOk &= TestEqual(FString::Printf(TEXT("%s engine tick advances exactly one Box3D step"), Name), Subsystem->GetStepCount(), StepsBeforeTick + 1);
+
+		DestroyIsolatedWorld(World);
+		bOk &= TestFalse(FString::Printf(TEXT("%s teardown invalidates its native world"), Name), b3World_IsValid(WorldId));
+		bOk &= TestEqual(FString::Printf(TEXT("%s teardown returns native count to baseline"), Name), b3GetWorldCount(), WorldCountBaseline);
+	};
+
+	RunPIECycle(TEXT("Box3DPIEFirst"));
+	RunPIECycle(TEXT("Box3DPIESecond"));
 	return bOk;
 }
 
@@ -150,8 +193,8 @@ bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 		UBox3DWorldSubsystem* SubB = WorldB->GetSubsystem<UBox3DWorldSubsystem>();
 		if (!TestNotNull(TEXT("Subsystem A"), SubA) || !TestNotNull(TEXT("Subsystem B"), SubB))
 		{
-			DestroyIsolatedGameWorld(WorldB);
-			DestroyIsolatedGameWorld(WorldA);
+			DestroyIsolatedWorld(WorldB);
+			DestroyIsolatedWorld(WorldA);
 			return false;
 		}
 		bOk &= TestEqual(TEXT("Two game worlds add exactly two Box3D worlds"),
@@ -186,7 +229,7 @@ bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 
 		// Tear down world A; world B must be unaffected and still steppable.
 		const double BallBZBeforeDestroy = BallB->GetComponentLocation().Z;
-		DestroyIsolatedGameWorld(WorldA);
+		DestroyIsolatedWorld(WorldA);
 		WorldA = nullptr;
 		bOk &= TestFalse(TEXT("Destroying A invalidates its native world and all of its bodies"),
 			b3World_IsValid(WidA));
@@ -206,9 +249,9 @@ bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 
 	if (WorldA)
 	{
-		DestroyIsolatedGameWorld(WorldA);
+		DestroyIsolatedWorld(WorldA);
 	}
-	DestroyIsolatedGameWorld(WorldB);
+	DestroyIsolatedWorld(WorldB);
 	bOk &= TestEqual(TEXT("Destroying all test worlds returns the native world count to baseline"),
 		b3GetWorldCount(), WorldCountBaseline);
 	return bOk;

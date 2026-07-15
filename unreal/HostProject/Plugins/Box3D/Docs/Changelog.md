@@ -21,7 +21,10 @@ Marketplace-readiness pass plus runtime ownership-safety updates.
   changes Box3D's native world count by exactly one. Teardown diagnostics log
   the native body/shape/joint counters before `b3DestroyWorld`, while
   `Box3D.World.MultiWorldIsolation` verifies independent worlds, their bodies,
-  and full count recovery after both are destroyed.
+  and full count recovery after both are destroyed. `Box3D.World.PIERecreateLifecycle`
+  additionally exercises two transient PIE start → tick → stop cycles, checking
+  that each old native handle is invalidated and the native-world count returns
+  to baseline before the next cycle.
 - **Tick contract:** simulation now runs through a dedicated game-thread
   `FTickFunction` pinned to `TG_PrePhysics` (and unable to defer past it), not
   the unordered tickable-subsystem slot. C++ producers and consumers can add
