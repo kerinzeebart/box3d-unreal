@@ -7,6 +7,15 @@ Catto) as its simulation backend; see [README](../README.md) for attribution.
 
 Marketplace-readiness pass plus runtime ownership-safety updates.
 
+- **Collision authoring:** a body without explicit Box3D shape children now
+  derives physics-enabled `UBodySetup` simple collision in deterministic
+  sphere → box → capsule → convex order. Query-only elements are excluded and
+  non-mass-contributing elements retain collision with zero Box3D density. A
+  bounds box remains only the fallback for a static mesh with no simple
+  collision. Tapered capsules, level sets, skinned geometry, triangle meshes,
+  terrain, and skeletal cooking remain unsupported automatic paths. Automation
+  covers scaled and rotated primitive/convex mapping in
+  `Box3D.Parity.AutoShapeFromSimpleCollision`.
 - **Runtime safety:** explicit Box/Sphere/Capsule shape components now retain
   their native IDs, honor local offset/rotation, and destroy native shapes on
   unregister. Box3D takes exclusive transform ownership by disabling active

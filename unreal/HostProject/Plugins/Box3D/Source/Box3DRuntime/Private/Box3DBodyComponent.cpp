@@ -10,6 +10,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "PhysicsEngine/BodySetup.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
@@ -41,6 +42,133 @@ namespace
 		Primitive->SetSimulatePhysics(false);
 		ensureMsgf(!Primitive->IsSimulatingPhysics(),
 			TEXT("Box3D could not disable Chaos simulation on its driven component"));
+	}
+
+	bool IsPhysicsEnabled(const FKShapeElem& Element)
+	{
+		return CollisionEnabledHasPhysics(Element.GetCollisionEnabled());
+	}
+
+	b3ShapeDef MakeAutoShapeDef(bool bEnableHitEvents, const FKShapeElem& Element)
+	{
+		b3ShapeDef Def = b3DefaultShapeDef();
+		Def.enableHitEvents = bEnableHitEvents;
+		if (!Element.GetContributeToMass())
+		{
+			// Box3D has no separate "contributes to mass" bit. Zero density
+			// preserves collision while excluding this simple-collision element
+			// from the body's automatic mass calculation.
+			Def.density = 0.0f;
+		}
+		return Def;
+	}
+
+	int32 CreateSimpleCollisionShapes(b3BodyId BodyId, const UBodySetup& BodySetup, const FVector& ComponentScale,
+		bool bEnableHitEvents)
+	{
+		const FKAggregateGeom& Aggregate = BodySetup.AggGeom;
+		int32 ShapeCount = 0;
+
+		for (const FKSphereElem& Element : Aggregate.SphereElems)
+		{
+			if (!IsPhysicsEnabled(Element))
+			{
+				continue;
+			}
+
+			const FKSphereElem Scaled = Element.GetFinalScaled(ComponentScale, FTransform::Identity);
+			if (Scaled.Radius <= KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+
+			const b3Sphere Sphere = { Box3DMath::ToB3Vector(Scaled.Center), Box3DMath::ToB3Length(Scaled.Radius) };
+			const b3ShapeDef Def = MakeAutoShapeDef(bEnableHitEvents, Element);
+			ShapeCount += b3Shape_IsValid(b3CreateSphereShape(BodyId, &Def, &Sphere)) ? 1 : 0;
+		}
+
+		for (const FKBoxElem& Element : Aggregate.BoxElems)
+		{
+			if (!IsPhysicsEnabled(Element))
+			{
+				continue;
+			}
+
+			const FKBoxElem Scaled = Element.GetFinalScaled(ComponentScale, FTransform::Identity);
+			if (Scaled.X <= KINDA_SMALL_NUMBER || Scaled.Y <= KINDA_SMALL_NUMBER || Scaled.Z <= KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+
+			const b3Vec3 HalfExtent = Box3DMath::ToB3Extent(0.5f * FVector(Scaled.X, Scaled.Y, Scaled.Z));
+			const b3BoxHull Hull = b3MakeBoxHull(HalfExtent.x, HalfExtent.y, HalfExtent.z);
+			const b3Transform Transform = { Box3DMath::ToB3Vector(Scaled.Center),
+				Box3DMath::ToB3Quat(Scaled.Rotation.Quaternion()) };
+			const b3ShapeDef Def = MakeAutoShapeDef(bEnableHitEvents, Element);
+			ShapeCount += b3Shape_IsValid(b3CreateTransformedHullShape(BodyId, &Def, &Hull.base, Transform, b3Vec3_one)) ? 1 : 0;
+		}
+
+		for (const FKSphylElem& Element : Aggregate.SphylElems)
+		{
+			if (!IsPhysicsEnabled(Element))
+			{
+				continue;
+			}
+
+			const FKSphylElem Scaled = Element.GetFinalScaled(ComponentScale, FTransform::Identity);
+			if (Scaled.Radius <= KINDA_SMALL_NUMBER || Scaled.Length <= KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+
+			const FTransform Transform(Scaled.Rotation, Scaled.Center);
+			const FVector HalfAxis(0.0f, 0.0f, 0.5f * Scaled.Length);
+			const b3Capsule Capsule = { Box3DMath::ToB3Vector(Transform.TransformPosition(-HalfAxis)),
+				Box3DMath::ToB3Vector(Transform.TransformPosition(HalfAxis)),
+				Box3DMath::ToB3Length(Scaled.Radius) };
+			const b3ShapeDef Def = MakeAutoShapeDef(bEnableHitEvents, Element);
+			ShapeCount += b3Shape_IsValid(b3CreateCapsuleShape(BodyId, &Def, &Capsule)) ? 1 : 0;
+		}
+
+		// Box3D hulls use uint8 indices internally, so the requested final hull
+		// vertex count must stay below 255. b3CreateHull still accepts the full
+		// authored point set and deterministically reduces it when necessary.
+		constexpr int32 MaxBox3DHullVertices = 254;
+		for (const FKConvexElem& Element : Aggregate.ConvexElems)
+		{
+			if (!IsPhysicsEnabled(Element) || Element.VertexData.Num() < 4 || !Element.GetTransform().IsValid())
+			{
+				continue;
+			}
+
+			TArray<b3Vec3, TInlineAllocator<64>> Points;
+			Points.Reserve(Element.VertexData.Num());
+			const FTransform ElementTransform = Element.GetTransform();
+			for (const FVector& Vertex : Element.VertexData)
+			{
+				// Match UE's simple-collision cooking path: transform vertices from
+				// the convex-element frame into body space, then apply component scale.
+				Points.Add(Box3DMath::ToB3Vector(ElementTransform.TransformPosition(Vertex) * ComponentScale));
+			}
+
+			b3HullData* Hull = b3CreateHull(Points.GetData(), Points.Num(), FMath::Min(Points.Num(), MaxBox3DHullVertices));
+			if (!Hull)
+			{
+				continue;
+			}
+
+			const b3ShapeDef Def = MakeAutoShapeDef(bEnableHitEvents, Element);
+			ShapeCount += b3Shape_IsValid(b3CreateHullShape(BodyId, &Def, Hull)) ? 1 : 0;
+			b3DestroyHull(Hull);
+		}
+
+		return ShapeCount;
+	}
+
+	int32 GetUnsupportedSimpleCollisionElementCount(const FKAggregateGeom& Aggregate)
+	{
+		return Aggregate.TaperedCapsuleElems.Num() + Aggregate.LevelSetElems.Num() + Aggregate.SkinnedLevelSetElems.Num() +
+			Aggregate.MLLevelSetElems.Num() + Aggregate.SkinnedTriangleMeshElems.Num();
 	}
 }
 
@@ -149,8 +277,9 @@ void UBox3DBodyComponent::CreateBody()
 		}
 	}
 
-	// No explicit shapes: derive a box from the driven static mesh's bounds so
-	// "add a body component to a mesh actor and press Simulate" needs no setup.
+	// No explicit shapes: derive from the driven component's authored simple
+	// collision, falling back to a static mesh's bounds only when it has no
+	// simple collision at all.
 	bool bHasAutoShape = false;
 	if (Shapes.Num() == 0)
 	{
@@ -310,6 +439,28 @@ void UBox3DBodyComponent::HandleDrivenTransformUpdated(
 
 bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
 {
+	UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Driven);
+	const UBodySetup* BodySetup = Primitive ? Primitive->GetBodySetup() : nullptr;
+	if (BodySetup && BodySetup->AggGeom.GetElementCount() > 0)
+	{
+		const int32 ShapeCount = CreateSimpleCollisionShapes(
+			BodyId, *BodySetup, Driven->GetComponentTransform().GetScale3D(), bEnableHitEvents);
+		const int32 UnsupportedCount = GetUnsupportedSimpleCollisionElementCount(BodySetup->AggGeom);
+		if (UnsupportedCount > 0)
+		{
+			UE_LOG(LogBox3D, Warning, TEXT("%s: skipped %d unsupported simple-collision element(s) on %s; only sphere, box, capsule, and convex are auto-derived"),
+				*GetPathName(), UnsupportedCount, *Primitive->GetPathName());
+		}
+		if (ShapeCount > 0)
+		{
+			UE_LOG(LogBox3D, Log, TEXT("%s: auto-derived %d Box3D shape(s) from simple collision on %s"),
+				*GetPathName(), ShapeCount, *Primitive->GetPathName());
+		}
+		// An asset with simple collision is authoritative. Do not silently replace
+		// unsupported/query-only collision with a mesh-bounds box.
+		return ShapeCount > 0;
+	}
+
 	const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Driven);
 	if (!MeshComponent || !MeshComponent->GetStaticMesh())
 	{

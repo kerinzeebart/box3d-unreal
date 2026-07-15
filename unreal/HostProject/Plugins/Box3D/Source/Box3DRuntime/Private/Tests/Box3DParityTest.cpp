@@ -19,6 +19,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/WorldSettings.h"
+#include "PhysicsEngine/BodySetup.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
@@ -43,6 +44,7 @@ namespace
 
 	void DestroyParityTestWorld(UWorld* World)
 	{
+		World->EndPlay(EEndPlayReason::EndPlayInEditor);
 		GEngine->DestroyWorldContext(World);
 		World->DestroyWorld(false);
 	}
@@ -61,6 +63,140 @@ namespace
 		Slab->AttachToComponent(GroundBody, FAttachmentTransformRules::KeepRelativeTransform);
 		Slab->RegisterComponent();
 	}
+
+	UStaticMesh* CreateSimpleCollisionTestMesh()
+	{
+		UStaticMesh* Mesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+		Mesh->CreateBodySetup();
+		UBodySetup* BodySetup = Mesh->GetBodySetup();
+		check(BodySetup);
+
+		FKSphereElem Sphere;
+		Sphere.Center = FVector(120.0, 0.0, 0.0);
+		Sphere.Radius = 30.0f;
+		BodySetup->AggGeom.SphereElems.Add(Sphere);
+
+		FKBoxElem Box;
+		Box.Center = FVector(0.0, 160.0, 0.0);
+		Box.Rotation = FRotator(0.0, 35.0, 0.0);
+		Box.X = 80.0f;
+		Box.Y = 120.0f;
+		Box.Z = 100.0f;
+		BodySetup->AggGeom.BoxElems.Add(Box);
+
+		FKSphylElem Capsule;
+		Capsule.Center = FVector(0.0, 0.0, 180.0);
+		Capsule.Rotation = FRotator(20.0, 0.0, 0.0);
+		Capsule.Radius = 20.0f;
+		Capsule.Length = 100.0f;
+		BodySetup->AggGeom.SphylElems.Add(Capsule);
+
+		FKConvexElem Convex;
+		for (const FVector& Point : { FVector(-30.0, -30.0, -30.0), FVector(30.0, -30.0, -30.0),
+			FVector(-30.0, 30.0, -30.0), FVector(30.0, 30.0, -30.0),
+			FVector(-30.0, -30.0, 30.0), FVector(30.0, -30.0, 30.0),
+			FVector(-30.0, 30.0, 30.0), FVector(30.0, 30.0, 30.0) })
+		{
+			Convex.VertexData.Add(Point);
+		}
+		Convex.SetTransform(FTransform(FRotator(25.0, 0.0, 0.0), FVector(-200.0, 0.0, 0.0)));
+		BodySetup->AggGeom.ConvexElems.Add(Convex);
+
+		FKBoxElem QueryOnlyBox;
+		QueryOnlyBox.Center = FVector(0.0, -500.0, 0.0);
+		QueryOnlyBox.X = 100.0f;
+		QueryOnlyBox.Y = 100.0f;
+		QueryOnlyBox.Z = 100.0f;
+		QueryOnlyBox.SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		BodySetup->AggGeom.BoxElems.Add(QueryOnlyBox);
+
+		return Mesh;
+	}
+
+	FVector GetShapeAABBCenter(b3ShapeId ShapeId)
+	{
+		const b3AABB Bounds = b3Shape_GetAABB(ShapeId);
+		return Box3DMath::ToUEVector(0.5f * (Bounds.lowerBound + Bounds.upperBound));
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DParitySimpleCollisionTest, "Box3D.Parity.AutoShapeFromSimpleCollision", Box3DParityTestFlags)
+bool FBox3DParitySimpleCollisionTest::RunTest(const FString& Parameters)
+{
+	// A component with an authored BodySetup must preserve its simple collision
+	// rather than replacing it with a bounds box. This also covers non-uniform
+	// component scale and query-only shape rejection.
+	UWorld* World = CreateParityTestWorld(TEXT("Box3DParitySimpleCollision"));
+
+	bool bOk = true;
+	{
+		AActor* Actor = World->SpawnActor<AActor>();
+		UStaticMeshComponent* MeshRoot = NewObject<UStaticMeshComponent>(Actor);
+		MeshRoot->SetStaticMesh(CreateSimpleCollisionTestMesh());
+		MeshRoot->SetMobility(EComponentMobility::Movable);
+		MeshRoot->SetWorldScale3D(FVector(1.5, 0.75, 2.0));
+		Actor->SetRootComponent(MeshRoot);
+		MeshRoot->RegisterComponent();
+
+		UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(Actor);
+		Body->BodyType = EBox3DBodyType::Dynamic;
+		Body->AttachToComponent(MeshRoot, FAttachmentTransformRules::KeepRelativeTransform);
+		Body->RegisterComponent();
+
+		bOk &= TestTrue(TEXT("Body created from simple collision"), Body->HasValidBody());
+		bOk &= TestEqual(TEXT("Only four physics-enabled simple shapes are created"), b3Body_GetShapeCount(Body->GetBodyId()), 4);
+		bOk &= TestTrue(TEXT("Simple collision contributes mass"), Body->GetBodyMass() > 0.0f);
+
+		b3ShapeId ShapeIds[4] = { b3_nullShapeId, b3_nullShapeId, b3_nullShapeId, b3_nullShapeId };
+		const int32 ShapesWritten = b3Body_GetShapes(Body->GetBodyId(), ShapeIds, UE_ARRAY_COUNT(ShapeIds));
+		bOk &= TestEqual(TEXT("All simple shape ids are returned"), ShapesWritten, static_cast<int32>(UE_ARRAY_COUNT(ShapeIds)));
+
+		bool bFoundSphere = false;
+		bool bFoundCapsule = false;
+		bool bFoundBoxHull = false;
+		bool bFoundConvexHull = false;
+		for (const b3ShapeId ShapeId : ShapeIds)
+		{
+			bOk &= TestTrue(TEXT("Auto-derived shape id is valid"), b3Shape_IsValid(ShapeId));
+			const FVector Center = GetShapeAABBCenter(ShapeId);
+			switch (b3Shape_GetType(ShapeId))
+			{
+				case b3_sphereShape:
+					bFoundSphere = true;
+					bOk &= TestEqual(TEXT("Sphere center respects component scale"), Center, FVector(180.0, 0.0, 0.0), 0.1);
+					break;
+				case b3_capsuleShape:
+					bFoundCapsule = true;
+					bOk &= TestEqual(TEXT("Capsule center respects component scale"), Center, FVector(0.0, 0.0, 360.0), 0.1);
+					break;
+				case b3_hullShape:
+					if (Center.Equals(FVector(0.0, 120.0, 0.0), 0.1))
+					{
+						bFoundBoxHull = true;
+					}
+					else if (Center.Equals(FVector(-300.0, 0.0, 0.0), 0.1))
+					{
+						bFoundConvexHull = true;
+					}
+					else
+					{
+						AddError(FString::Printf(TEXT("Unexpected auto-derived hull center: %s"), *Center.ToString()));
+					}
+					break;
+				default:
+					AddError(FString::Printf(TEXT("Unexpected auto-derived shape type: %d"), static_cast<int32>(b3Shape_GetType(ShapeId))));
+					break;
+			}
+		}
+
+		bOk &= TestTrue(TEXT("Rotated box simple collision was derived"), bFoundBoxHull);
+		bOk &= TestTrue(TEXT("Transformed convex simple collision was derived"), bFoundConvexHull);
+		bOk &= TestTrue(TEXT("Sphere simple collision was derived"), bFoundSphere);
+		bOk &= TestTrue(TEXT("Capsule simple collision was derived"), bFoundCapsule);
+	}
+
+	DestroyParityTestWorld(World);
+	return bOk;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DParityAutoShapeTest, "Box3D.Parity.AutoShapeFromMesh", Box3DParityTestFlags)

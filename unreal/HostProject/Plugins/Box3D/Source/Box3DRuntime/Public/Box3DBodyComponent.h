@@ -53,10 +53,12 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FBox3DHitSignature, AActor*, Other
  * the new pose, its velocities are zeroed, and it is woken.
  *
  * Attach UBox3DShapeComponent children to define collision. If there are no
- * shape children and the driven component is a UStaticMeshComponent, a box
- * shape is auto-derived from the mesh's local bounds. Otherwise dynamic bodies
- * with no shapes get unit mass and no collision (Box3D default) — a warning
- * is logged.
+ * shape children and the driven primitive has physics-enabled UBodySetup simple
+ * collision, ordered sphere/box/capsule/convex shapes are auto-derived from it.
+ * Tapered capsules, level sets, and skinned geometry are deliberately not
+ * auto-cooked. A UStaticMeshComponent with no simple collision falls back to a
+ * box from its local bounds. Otherwise dynamic bodies with no shapes get unit
+ * mass and no collision (Box3D default) — a warning is logged.
  *
  * v1 limitation: explicit shape children compute their local offset relative
  * to THIS component (UBox3DShapeComponent::GetShapeLocalTransform), not the

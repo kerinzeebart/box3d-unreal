@@ -30,8 +30,11 @@ See [Docs/Building.md](Docs/Building.md) for platform details and deployment int
 
 1. Add a `Box3D Body Component` to a mesh actor.
 2. Set the body type to **Dynamic** and start PIE or Simulate.
-3. With no explicit shapes, Box3D-UMCP creates a bounds-box shape from the root static mesh.
+3. With no explicit shapes, Box3D-UMCP derives ordered sphere, box, capsule, and convex shapes from physics-enabled `UBodySetup` simple collision.
 4. For compound collision, attach Box, Sphere, or Capsule Box3D shape components under the body component.
+
+Explicit Box3D shape children take priority. A static mesh that has no simple
+collision uses a bounds-box fallback.
 
 Box3D-UMCP promotes a dynamic driven component to `Movable` and disables active **Chaos Simulate Physics** on that primitive, so exactly one solver owns transform motion. UE collision and overlap configuration remains available to gameplay.
 
@@ -39,7 +42,7 @@ Box3D-UMCP promotes a dynamic driven component to `Movable` and disables active 
 
 - One fixed-step Box3D world per supported game/PIE world.
 - Central UE cm / Box3D m and handedness conversion, double-precision world positions, move-event synchronization, and render interpolation.
-- Box, sphere, and capsule shapes; mesh-bounds auto shape; instanced bodies for large scenes.
+- Box, sphere, and capsule components; simple-collision auto shapes (sphere, box, capsule, convex); instanced bodies for large scenes.
 - Contact, sensor, hit, raycast, force/impulse, sleep, and joint runtime APIs.
 - Simulate interaction: Shift+LMB shoots and Ctrl+LMB drags Box3D bodies.
 - Tier-1 Take Recorder workflow and Box3DDemos, including the Pharaon boat tech demo.
@@ -56,7 +59,7 @@ Box3D is simulating an actor.
 ## Caveats
 
 - This is a bolt-on solver: Box3D and Chaos bodies do not collide with one another.
-- Current mesh auto collision uses local bounds, not `UBodySetup` simple/complex collision. Triangle meshes, height fields, terrain, skeletal meshes, and collision cooking are not production-ready paths yet.
+- Auto collision maps physics-enabled `UBodySetup` spheres, boxes, capsules, and convex hulls in stable asset order. Query-only elements are skipped, and non-mass-contributing elements remain colliders without affecting mass. Tapered capsules, level sets, triangle meshes, terrain, skeletal meshes, and collision cooking are not production-ready paths yet.
 - Explicit child shape offsets are relative to the body component. When root-driving a mesh actor, keep the body component at identity relative transform.
 - Debug draw of large static geometry is intentionally a development tool, not a production renderer.
 - Deterministic replay requires stable call order, fixed settings, and platform FP policy; see [Docs/Determinism.md](Docs/Determinism.md).
