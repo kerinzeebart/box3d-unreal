@@ -22,6 +22,11 @@ Marketplace-readiness pass plus runtime ownership-safety updates.
   the native body/shape/joint counters before `b3DestroyWorld`, while
   `Box3D.World.MultiWorldIsolation` verifies independent worlds, their bodies,
   and full count recovery after both are destroyed.
+- **Tick contract:** simulation now runs through a dedicated game-thread
+  `FTickFunction` pinned to `TG_PrePhysics` (and unable to defer past it), not
+  the unordered tickable-subsystem slot. C++ producers and consumers can add
+  explicit prerequisites through `GetPrePhysicsTickFunction`; Automation proves
+  a real world tick executes the solver once after an explicit producer.
 - **Configuration:** added **Project Settings → Plugins → Box3D-UMCP** for
   fixed Hz, substeps, workers, gravity policy, hit-event threshold, debug draw,
   and the development smoke test. World-creation settings retain the existing

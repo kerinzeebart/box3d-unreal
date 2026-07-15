@@ -48,6 +48,40 @@ static TAutoConsoleVariable<float> CVarBox3DHitEventThreshold(
 	1.0f,
 	TEXT("Collision speed (m/s) above which a shape with hit events enabled generates a b3ContactHitEvent. Read at world creation."));
 
+FBox3DWorldTickFunction::FBox3DWorldTickFunction()
+{
+	// This synchronous solver owns UObjects and a Box3D world; never let the
+	// tick manager move it off the game thread or defer it past PrePhysics.
+	TickGroup = TG_PrePhysics;
+	EndTickGroup = TG_PrePhysics;
+	bCanEverTick = true;
+	bStartWithTickEnabled = true;
+	bAllowTickOnDedicatedServer = true;
+	bAllowTickBatching = false;
+	bRunOnAnyThread = false;
+}
+
+void FBox3DWorldTickFunction::ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+{
+	check(IsInGameThread());
+	if (Target)
+	{
+		Target->Tick(DeltaTime);
+	}
+}
+
+FString FBox3DWorldTickFunction::DiagnosticMessage()
+{
+	return Target
+		? FString::Printf(TEXT("Box3D PrePhysics solver (%s)"), *GetNameSafe(Target->GetWorld()))
+		: TEXT("Box3D PrePhysics solver (unbound)");
+}
+
+FName FBox3DWorldTickFunction::DiagnosticContext(bool bDetailed)
+{
+	return TEXT("Box3D");
+}
+
 void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
@@ -81,10 +115,22 @@ void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	{
 		CreateSmokeTestScene();
 	}
+
+	check(IsInGameThread());
+	checkf(!PrePhysicsTick.IsTickFunctionRegistered(), TEXT("Box3D PrePhysics tick was already registered for %s"), *GetWorld()->GetName());
+	checkf(GetWorld()->PersistentLevel, TEXT("Box3D PrePhysics tick requires a persistent level for %s"), *GetWorld()->GetName());
+	PrePhysicsTick.Target = this;
+	PrePhysicsTick.RegisterTickFunction(GetWorld()->PersistentLevel);
+	PrePhysicsTick.SetTickFunctionEnable(true);
 }
 
 void UBox3DWorldSubsystem::Deinitialize()
 {
+	// Clear Target before unregistering: Unreal permits an already-queued tick
+	// to finish this frame, and that tick must become a harmless no-op.
+	PrePhysicsTick.Target = nullptr;
+	PrePhysicsTick.UnRegisterTickFunction();
+
 	if (b3World_IsValid(WorldId))
 	{
 		ReleaseGrab();
@@ -113,6 +159,7 @@ bool UBox3DWorldSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType
 void UBox3DWorldSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+	check(IsInGameThread());
 
 	if (!b3World_IsValid(WorldId))
 	{

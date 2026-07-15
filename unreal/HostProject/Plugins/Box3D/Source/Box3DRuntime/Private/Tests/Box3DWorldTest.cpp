@@ -27,6 +27,35 @@ static constexpr EAutomationTestFlags Box3DWorldTestFlags =
 
 namespace
 {
+	struct FBox3DTestProducerTickFunction final : FTickFunction
+	{
+		explicit FBox3DTestProducerTickFunction(int32& InRunCount)
+			: RunCount(InRunCount)
+		{
+			TickGroup = TG_PrePhysics;
+			EndTickGroup = TG_PrePhysics;
+			bCanEverTick = true;
+			bStartWithTickEnabled = true;
+		}
+
+		virtual void ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent) override
+		{
+			++RunCount;
+		}
+
+		virtual FString DiagnosticMessage() override
+		{
+			return TEXT("Box3D test producer");
+		}
+
+		virtual FName DiagnosticContext(bool bDetailed) override
+		{
+			return TEXT("Box3DTest");
+		}
+
+		int32& RunCount;
+	};
+
 	UWorld* MakeIsolatedGameWorld(const TCHAR* Name)
 	{
 		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, Name);
@@ -60,6 +89,52 @@ namespace
 		Shape->RegisterComponent();
 		return Body;
 	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DPrePhysicsTickTest, "Box3D.World.PrePhysicsTickAndPrerequisite", Box3DWorldTestFlags)
+bool FBox3DPrePhysicsTickTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = MakeIsolatedGameWorld(TEXT("Box3DPrePhysicsTick"));
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem exists"), Subsystem))
+		{
+			DestroyIsolatedGameWorld(World);
+			return false;
+		}
+
+		FTickFunction& SolverTick = Subsystem->GetPrePhysicsTickFunction();
+		bOk &= TestTrue(TEXT("Dedicated solver tick is registered"), SolverTick.IsTickFunctionRegistered());
+		bOk &= TestEqual(TEXT("Solver tick is configured for PrePhysics"), int32(SolverTick.TickGroup), int32(TG_PrePhysics));
+		bOk &= TestEqual(TEXT("Solver tick cannot be deferred beyond PrePhysics"), int32(SolverTick.EndTickGroup), int32(TG_PrePhysics));
+
+		int32 ProducerRuns = 0;
+		bool bProducerRanBeforePreStep = false;
+		FBox3DTestProducerTickFunction ProducerTick(ProducerRuns);
+		ProducerTick.RegisterTickFunction(World->PersistentLevel);
+		ProducerTick.SetTickFunctionEnable(true);
+		SolverTick.AddPrerequisite(World, ProducerTick);
+		const FDelegateHandle PreStepHandle = Subsystem->OnPreStep.AddLambda(
+			[&ProducerRuns, &bProducerRanBeforePreStep](UBox3DWorldSubsystem&, int64)
+			{
+				bProducerRanBeforePreStep = ProducerRuns == 1;
+			});
+
+		const int64 StepsBeforeWorldTick = Subsystem->GetStepCount();
+		World->Tick(LEVELTICK_All, Subsystem->GetFixedTimeStep());
+
+		Subsystem->OnPreStep.Remove(PreStepHandle);
+		SolverTick.RemovePrerequisite(World, ProducerTick);
+		ProducerTick.UnRegisterTickFunction();
+
+		bOk &= TestEqual(TEXT("Engine world tick invokes the solver exactly once"), Subsystem->GetStepCount(), StepsBeforeWorldTick + 1);
+		bOk &= TestEqual(TEXT("Registered producer runs exactly once"), ProducerRuns, 1);
+		bOk &= TestTrue(TEXT("Solver pre-step runs after its explicit producer prerequisite"), bProducerRanBeforePreStep);
+	}
+
+	DestroyIsolatedGameWorld(World);
+	return bOk;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DMultiWorldIsolationTest, "Box3D.World.MultiWorldIsolation", Box3DWorldTestFlags)

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/EngineBaseTypes.h"
 #include "Subsystems/WorldSubsystem.h"
 
 THIRD_PARTY_INCLUDES_START
@@ -15,6 +16,34 @@ THIRD_PARTY_INCLUDES_END
 class ABox3DBodyActor;
 class UBox3DBodyComponent;
 class UBox3DWorldSubsystem;
+
+/**
+ * Dedicated, game-thread-only solver tick. UTickableWorldSubsystem does not
+ * provide a tick group or prerequisite graph, so the subsystem owns this
+ * registered function instead of relying on its generic tickable slot.
+ */
+USTRUCT()
+struct BOX3DRUNTIME_API FBox3DWorldTickFunction : public FTickFunction
+{
+	GENERATED_BODY()
+
+	FBox3DWorldTickFunction();
+
+	virtual void ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent) override;
+	virtual FString DiagnosticMessage() override;
+	virtual FName DiagnosticContext(bool bDetailed) override;
+
+	UBox3DWorldSubsystem* Target = nullptr;
+};
+
+template<>
+struct TStructOpsTypeTraits<FBox3DWorldTickFunction> : public TStructOpsTypeTraitsBase2<FBox3DWorldTickFunction>
+{
+	enum
+	{
+		WithCopy = false
+	};
+};
 
 /** Result of UBox3DWorldSubsystem::LineTraceSingle. All values in UE units. */
 USTRUCT(BlueprintType)
@@ -82,8 +111,17 @@ public:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 	// FTickableGameObject
+	/** The generic tickable slot is deliberately disabled: PrePhysicsTick owns
+	 * the sole engine-driven solver invocation and supports prerequisites. */
+	virtual ETickableTickType GetTickableTickType() const override { return ETickableTickType::Never; }
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
+
+	/** The registered solver tick. Producers may add themselves as prerequisites
+	 * here; consumers may add this tick as a prerequisite of their own tick.
+	 * Access and prerequisite changes must be made on the game thread. */
+	FTickFunction& GetPrePhysicsTickFunction() { return PrePhysicsTick; }
+	const FTickFunction& GetPrePhysicsTickFunction() const { return PrePhysicsTick; }
 
 	/** Raw world handle. Do not step it yourself; do not use while IsStepping(). */
 	b3WorldId GetBox3DWorldId() const { return WorldId; }
@@ -142,6 +180,7 @@ private:
 
 	b3WorldId WorldId = b3_nullWorldId;
 	b3BodyId SmokeSphereBodyId = b3_nullBodyId;
+	FBox3DWorldTickFunction PrePhysicsTick;
 
 	// Grab state: kinematic "mouse" body dragged to the target point each fixed
 	// step; a motor joint springs the grabbed body toward it (samples scheme).
