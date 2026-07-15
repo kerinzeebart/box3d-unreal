@@ -90,6 +90,46 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FBox3DSyncRenderDelegate, float /*Alpha*/);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FBox3DContactEventsDelegate, UBox3DWorldSubsystem&, const b3ContactEvents&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FBox3DSensorEventsDelegate, UBox3DWorldSubsystem&, const b3SensorEvents&);
 
+enum class EBox3DCommandCompletion : uint8
+{
+	Executed,
+	Cancelled
+};
+
+struct FBox3DCommandSubmission
+{
+	uint64 Sequence = 0;
+	bool bAccepted = false;
+};
+
+using FBox3DWorldCommand = TFunction<void(UBox3DWorldSubsystem&)>;
+using FBox3DCommandCompletionCallback = TFunction<void(EBox3DCommandCompletion)>;
+
+/**
+ * Lifetime-independent producer handle for the world command queue. Retain this
+ * on worker threads instead of retaining the UWorld subsystem. Submit touches
+ * shared queue state only; after teardown it rejects synchronously with no
+ * sequence and does not invoke the completion callback.
+ */
+class BOX3DRUNTIME_API FBox3DCommandEndpoint
+{
+public:
+	FBox3DCommandSubmission Submit(
+		FBox3DWorldCommand Command,
+		FBox3DCommandCompletionCallback Completion = {});
+	uint64 GetGeneration() const;
+
+private:
+	struct FState;
+	explicit FBox3DCommandEndpoint(uint64 Generation);
+	bool Drain(UBox3DWorldSubsystem& Subsystem);
+	void CloseAndCancel();
+
+	TSharedRef<FState, ESPMode::ThreadSafe> State;
+
+	friend class UBox3DWorldSubsystem;
+};
+
 /**
  * Owns one Box3D simulation world per UWorld (game/PIE only) and steps it on a
  * fixed timestep with an accumulator. After each step it polls Box3D's event
@@ -129,6 +169,14 @@ public:
 	bool IsStepping() const { return bIsStepping; }
 	int64 GetStepCount() const { return StepCount; }
 	float GetFixedTimeStep() const { return FixedTimeStep; }
+	/** Obtain on the game thread, then retain this endpoint for any-thread submissions. */
+	TSharedPtr<FBox3DCommandEndpoint, ESPMode::ThreadSafe> GetCommandEndpoint() const;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	/** One-shot probe used only to prove submission after bIsStepping becomes true. */
+	void ArmDuringStepSubmissionForTesting(FBox3DWorldCommand Command);
+	FBox3DCommandSubmission GetDuringStepSubmissionForTesting() const { return DuringStepTestSubmission; }
+#endif
 
 	/**
 	 * Accumulated simulation time in seconds, advanced by exactly one fixed
@@ -171,6 +219,8 @@ public:
 
 private:
 	void StepOnce();
+	bool DrainCommandQueue();
+	void CloseAndCancelCommandQueue();
 	void DispatchBodyEvents();
 	void DispatchContactEvents();
 	/** Map a shape to the UBox3DBodyComponent that owns its body, or null (C-API
@@ -193,8 +243,16 @@ private:
 	int32 SubStepCount = 4;
 
 	bool bIsStepping = false;
+	bool bSubsystemDeinitialized = false;
 	float Accumulator = 0.0f;
 	int64 StepCount = 0;
 	double SimTimeSeconds = 0.0;
 	int64 TotalMoveEvents = 0;
+
+	TSharedPtr<FBox3DCommandEndpoint, ESPMode::ThreadSafe> CommandEndpoint;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	FBox3DWorldCommand DuringStepTestCommand;
+	FBox3DCommandSubmission DuringStepTestSubmission;
+#endif
 };

@@ -13,6 +13,10 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "HAL/PlatformMisc.h"
+#include "Misc/ScopeExit.h"
+#include "Misc/ScopeLock.h"
+
+#include <atomic>
 
 THIRD_PARTY_INCLUDES_START
 #include "box3d/box3d.h"
@@ -47,6 +51,113 @@ static TAutoConsoleVariable<float> CVarBox3DHitEventThreshold(
 	TEXT("box3d.HitEventThreshold"),
 	1.0f,
 	TEXT("Collision speed (m/s) above which a shape with hit events enabled generates a b3ContactHitEvent. Read at world creation."));
+
+struct FBox3DCommandEndpoint::FState
+{
+	struct FQueuedCommand
+	{
+		uint64 Sequence = 0;
+		FBox3DWorldCommand Execute;
+		FBox3DCommandCompletionCallback Completion;
+	};
+
+	FCriticalSection Mutex;
+	TArray<FQueuedCommand> Pending;
+	uint64 Generation = 0;
+	uint64 NextSequence = 1;
+	bool bIntakeOpen = true;
+};
+
+FBox3DCommandEndpoint::FBox3DCommandEndpoint(uint64 Generation)
+	: State(MakeShared<FState, ESPMode::ThreadSafe>())
+{
+	check(Generation != 0);
+	State->Generation = Generation;
+}
+
+uint64 FBox3DCommandEndpoint::GetGeneration() const
+{
+	return State->Generation;
+}
+
+FBox3DCommandSubmission FBox3DCommandEndpoint::Submit(
+	FBox3DWorldCommand Command,
+	FBox3DCommandCompletionCallback Completion)
+{
+	FScopeLock Lock(&State->Mutex);
+	if (!State->bIntakeOpen || !Command || State->NextSequence == MAX_uint64)
+	{
+		// Rejection is synchronous. In particular, Completion is deliberately
+		// not called because the command was never accepted by this endpoint.
+		return {};
+	}
+
+	FState::FQueuedCommand& Queued = State->Pending.Emplace_GetRef();
+	Queued.Sequence = State->NextSequence++;
+	Queued.Execute = MoveTemp(Command);
+	Queued.Completion = MoveTemp(Completion);
+	return { Queued.Sequence, true };
+}
+
+bool FBox3DCommandEndpoint::Drain(UBox3DWorldSubsystem& Subsystem)
+{
+	check(IsInGameThread());
+
+	TArray<FState::FQueuedCommand> Snapshot;
+	{
+		FScopeLock Lock(&State->Mutex);
+		Swap(Snapshot, State->Pending);
+	}
+
+	for (int32 Index = 0; Index < Snapshot.Num(); ++Index)
+	{
+		FState::FQueuedCommand& Queued = Snapshot[Index];
+		Queued.Execute(Subsystem);
+
+		if (Queued.Completion)
+		{
+			Queued.Completion(EBox3DCommandCompletion::Executed);
+		}
+
+		bool bStillOpen = false;
+		{
+			FScopeLock Lock(&State->Mutex);
+			bStillOpen = State->bIntakeOpen;
+		}
+		if (!bStillOpen)
+		{
+			for (++Index; Index < Snapshot.Num(); ++Index)
+			{
+				if (Snapshot[Index].Completion)
+				{
+					Snapshot[Index].Completion(EBox3DCommandCompletion::Cancelled);
+				}
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+void FBox3DCommandEndpoint::CloseAndCancel()
+{
+	check(IsInGameThread());
+
+	TArray<FState::FQueuedCommand> Cancelled;
+	{
+		FScopeLock Lock(&State->Mutex);
+		State->bIntakeOpen = false;
+		Swap(Cancelled, State->Pending);
+	}
+
+	for (FState::FQueuedCommand& Queued : Cancelled)
+	{
+		if (Queued.Completion)
+		{
+			Queued.Completion(EBox3DCommandCompletion::Cancelled);
+		}
+	}
+}
 
 FBox3DWorldTickFunction::FBox3DWorldTickFunction()
 {
@@ -85,6 +196,18 @@ FName FBox3DWorldTickFunction::DiagnosticContext(bool bDetailed)
 void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	check(IsInGameThread());
+	bSubsystemDeinitialized = false;
+
+	static std::atomic<uint64> NextGeneration { 1 };
+	uint64 Generation = NextGeneration.load(std::memory_order_relaxed);
+	do
+	{
+		checkf(Generation != 0 && Generation != MAX_uint64, TEXT("Box3D command generation exhausted"));
+	}
+	while (!NextGeneration.compare_exchange_weak(
+		Generation, Generation + 1, std::memory_order_relaxed, std::memory_order_relaxed));
+	CommandEndpoint = TSharedPtr<FBox3DCommandEndpoint, ESPMode::ThreadSafe>(new FBox3DCommandEndpoint(Generation));
 
 	FixedTimeStep = 1.0f / FMath::Clamp(CVarBox3DHz.GetValueOnGameThread(), 15.0f, 240.0f);
 	SubStepCount = FMath::Clamp(CVarBox3DSubSteps.GetValueOnGameThread(), 1, 16);
@@ -126,10 +249,18 @@ void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UBox3DWorldSubsystem::Deinitialize()
 {
+	check(IsInGameThread());
+	if (bSubsystemDeinitialized)
+	{
+		return;
+	}
+	bSubsystemDeinitialized = true;
+
 	// Clear Target before unregistering: Unreal permits an already-queued tick
 	// to finish this frame, and that tick must become a harmless no-op.
 	PrePhysicsTick.Target = nullptr;
 	PrePhysicsTick.UnRegisterTickFunction();
+	CloseAndCancelCommandQueue();
 
 	if (b3World_IsValid(WorldId))
 	{
@@ -150,6 +281,38 @@ void UBox3DWorldSubsystem::Deinitialize()
 
 	Super::Deinitialize();
 }
+
+TSharedPtr<FBox3DCommandEndpoint, ESPMode::ThreadSafe> UBox3DWorldSubsystem::GetCommandEndpoint() const
+{
+	check(IsInGameThread());
+	return CommandEndpoint;
+}
+
+bool UBox3DWorldSubsystem::DrainCommandQueue()
+{
+	check(IsInGameThread());
+	checkf(!bIsStepping, TEXT("Cannot drain Box3D commands during a simulation step"));
+	return CommandEndpoint && CommandEndpoint->Drain(*this);
+}
+
+void UBox3DWorldSubsystem::CloseAndCancelCommandQueue()
+{
+	check(IsInGameThread());
+
+	if (CommandEndpoint)
+	{
+		CommandEndpoint->CloseAndCancel();
+	}
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void UBox3DWorldSubsystem::ArmDuringStepSubmissionForTesting(FBox3DWorldCommand Command)
+{
+	check(IsInGameThread());
+	DuringStepTestCommand = MoveTemp(Command);
+	DuringStepTestSubmission = {};
+}
+#endif
 
 bool UBox3DWorldSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
 {
@@ -172,6 +335,10 @@ void UBox3DWorldSubsystem::Tick(float DeltaTime)
 	{
 		StepOnce();
 		Accumulator -= FixedTimeStep;
+		if (!b3World_IsValid(WorldId))
+		{
+			return;
+		}
 	}
 
 	// Render interpolation: components lerp prev->curr fixed-step poses.
@@ -185,6 +352,11 @@ void UBox3DWorldSubsystem::Tick(float DeltaTime)
 
 void UBox3DWorldSubsystem::StepOnce()
 {
+	if (!DrainCommandQueue() || !b3World_IsValid(WorldId))
+	{
+		return;
+	}
+
 	// Drive the kinematic mouse body toward the drag target (samples do this
 	// once per fixed step before b3World_Step; see samples/sample.cpp Step()).
 	if (b3Body_IsValid(MouseBodyId))
@@ -198,9 +370,17 @@ void UBox3DWorldSubsystem::StepOnce()
 	// start; it is advanced only after the step completes.
 	OnPreStep.Broadcast(*this, StepCount);
 
-	bIsStepping = true;
-	b3World_Step(WorldId, FixedTimeStep, SubStepCount);
-	bIsStepping = false;
+	{
+		bIsStepping = true;
+		ON_SCOPE_EXIT { bIsStepping = false; };
+#if WITH_DEV_AUTOMATION_TESTS
+		if (DuringStepTestCommand)
+		{
+			DuringStepTestSubmission = CommandEndpoint->Submit(MoveTemp(DuringStepTestCommand));
+		}
+#endif
+		b3World_Step(WorldId, FixedTimeStep, SubStepCount);
+	}
 
 	++StepCount;
 	SimTimeSeconds += FixedTimeStep;
