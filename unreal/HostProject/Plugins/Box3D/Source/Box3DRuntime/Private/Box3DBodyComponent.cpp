@@ -5,6 +5,7 @@
 #include "Box3DRuntimeLog.h"
 #include "Box3DShapeComponent.h"
 #include "Box3DWorldSubsystem.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -24,6 +25,22 @@ namespace
 			case EBox3DBodyType::Kinematic: return b3_kinematicBody;
 			default: return b3_dynamicBody;
 		}
+	}
+
+	void EnsureExclusiveSolverOwnership(USceneComponent* Driven, const UBox3DBodyComponent* Body)
+	{
+		UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Driven);
+		if (!Primitive || !Primitive->IsSimulatingPhysics())
+		{
+			return;
+		}
+
+		UE_LOG(LogBox3D, Warning,
+			TEXT("%s: disabling Chaos simulation on %s because Box3D owns this body's motion"),
+			*Body->GetPathName(), *Primitive->GetPathName());
+		Primitive->SetSimulatePhysics(false);
+		ensureMsgf(!Primitive->IsSimulatingPhysics(),
+			TEXT("Box3D could not disable Chaos simulation on its driven component"));
 	}
 }
 
@@ -83,6 +100,11 @@ void UBox3DBodyComponent::CreateBody()
 	UserData.InstanceIndex = INDEX_NONE;
 
 	USceneComponent* Driven = GetDrivenComponent();
+	// A primitive can retain its collision/overlap configuration for gameplay,
+	// but only one solver may own its transform. This mirrors native Simulate
+	// Physics authoring while keeping Box3D a bolt-on solver rather than a
+	// replacement for Chaos.
+	EnsureExclusiveSolverOwnership(Driven, this);
 
 	// Same behavior as ticking native Simulate Physics: a simulated body must
 	// be Movable or UE refuses every transform update ("Mobility ... has to be
@@ -120,6 +142,9 @@ void UBox3DBodyComponent::CreateBody()
 	{
 		if (Shape)
 		{
+			// b3DestroyBody removes all attached native shapes. Clear any stale
+			// handles left by a previous world before creating replacements.
+			Shape->ForgetBox3DShapes();
 			Shape->CreateBox3DShapes(this, BodyId);
 		}
 	}
@@ -168,25 +193,52 @@ void UBox3DBodyComponent::DestroyBody()
 		checkf(!Subsystem || !Subsystem->IsStepping(), TEXT("Cannot destroy Box3D bodies during a simulation step"));
 		b3DestroyBody(BodyId);
 	}
+	for (UBox3DShapeComponent* Shape : Shapes)
+	{
+		if (Shape)
+		{
+			// The body owns and destroys its native shapes as a unit.
+			Shape->ForgetBox3DShapes();
+		}
+	}
 	BodyId = b3_nullBodyId;
 	Subsystem = nullptr;
 }
 
 void UBox3DBodyComponent::AddShape(UBox3DShapeComponent* Shape)
 {
-	Shapes.AddUnique(Shape);
+	if (!Shape || Shapes.Contains(Shape))
+	{
+		return;
+	}
+
+	Shape->SetOwningBody(this);
+	Shapes.Add(Shape);
 	if (HasValidBody())
 	{
 		checkf(!Subsystem->IsStepping(), TEXT("Cannot add Box3D shapes during a simulation step"));
+		Shape->ForgetBox3DShapes();
 		Shape->CreateBox3DShapes(this, BodyId);
 	}
 }
 
 void UBox3DBodyComponent::RemoveShape(UBox3DShapeComponent* Shape)
 {
-	Shapes.Remove(Shape);
-	// Per-shape destruction arrives with joint/shape id bookkeeping in a later
-	// phase; today shapes live as long as the body.
+	if (!Shape || Shapes.RemoveSingle(Shape) == 0)
+	{
+		return;
+	}
+
+	if (HasValidBody())
+	{
+		checkf(!Subsystem->IsStepping(), TEXT("Cannot remove Box3D shapes during a simulation step"));
+		Shape->DestroyBox3DShapes();
+	}
+	else
+	{
+		Shape->ForgetBox3DShapes();
+	}
+	Shape->SetOwningBody(nullptr);
 }
 
 void UBox3DBodyComponent::OnBox3DBodyMoved(int32 /*InstanceIndex*/, const b3WorldTransform& NewTransform, bool bFellAsleep)

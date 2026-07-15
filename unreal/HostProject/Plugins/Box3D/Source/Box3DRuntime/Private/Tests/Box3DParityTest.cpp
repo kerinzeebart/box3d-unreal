@@ -296,4 +296,44 @@ bool FBox3DParityAutoShapeNonCubeTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DParityExclusiveSolverTest, "Box3D.Parity.DisablesChaosSimulation", Box3DParityTestFlags)
+bool FBox3DParityExclusiveSolverTest::RunTest(const FString& Parameters)
+{
+	// Add-component-and-go must not leave the mesh root owned by both Box3D
+	// and Chaos. Collision stays configured on the primitive; only Chaos
+	// simulation is disabled.
+	UWorld* World = CreateParityTestWorld(TEXT("Box3DExclusiveSolver"));
+
+	bool bOk = true;
+	{
+		UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		if (!TestNotNull(TEXT("Engine cube mesh loaded"), CubeMesh))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+
+		AActor* CubeActor = World->SpawnActor<AActor>();
+		UStaticMeshComponent* MeshRoot = NewObject<UStaticMeshComponent>(CubeActor);
+		MeshRoot->SetStaticMesh(CubeMesh);
+		MeshRoot->SetMobility(EComponentMobility::Movable);
+		CubeActor->SetRootComponent(MeshRoot);
+		MeshRoot->RegisterComponent();
+		MeshRoot->SetSimulatePhysics(true);
+		bOk &= TestTrue(TEXT("Chaos simulation starts enabled for the test"), MeshRoot->IsSimulatingPhysics());
+
+		UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(CubeActor);
+		Body->BodyType = EBox3DBodyType::Dynamic;
+		Body->AttachToComponent(MeshRoot, FAttachmentTransformRules::KeepRelativeTransform);
+		Body->RegisterComponent();
+
+		bOk &= TestTrue(TEXT("Box3D body is valid"), Body->HasValidBody());
+		bOk &= TestFalse(TEXT("Box3D disables Chaos simulation on the driven primitive"),
+			MeshRoot->IsSimulatingPhysics());
+	}
+
+	DestroyParityTestWorld(World);
+	return bOk;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

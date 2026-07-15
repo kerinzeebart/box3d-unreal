@@ -50,6 +50,11 @@ public:
 	/** The body this shape was added to, if any. */
 	UBox3DBodyComponent* GetOwningBody() const { return OwningBody; }
 
+	/** The native shape created by this component. Shape components currently
+	 *  create exactly one native shape; returns b3_nullShapeId before creation
+	 *  and after teardown. */
+	b3ShapeId GetBox3DShapeId() const;
+
 	// Called by UBox3DBodyComponent (or on registration if the body already
 	// exists). Implementations create one or more b3 shapes on BodyId using
 	// GetShapeLocalTransform() as the local offset.
@@ -66,6 +71,18 @@ protected:
 	/** This shape's transform relative to the owning body component (UE units). */
 	FTransform GetShapeLocalTransform() const;
 
+	/** Record a shape created by a derived component. */
+	void TrackBox3DShape(b3ShapeId ShapeId);
+
 	UPROPERTY(Transient)
 	TObjectPtr<UBox3DBodyComponent> OwningBody;
+
+private:
+	friend class UBox3DBodyComponent;
+
+	void SetOwningBody(UBox3DBodyComponent* InOwningBody);
+	void DestroyBox3DShapes();
+	void ForgetBox3DShapes();
+
+	TArray<b3ShapeId> ShapeIds;
 };

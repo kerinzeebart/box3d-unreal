@@ -20,5 +20,5 @@ void UBox3DCapsuleShapeComponent::CreateBox3DShapes(UBox3DBodyComponent* Body, b
 		Box3DMath::ToB3Vector(Local.GetLocation() + Axis * HalfHeight),
 		float(Radius * Box3DMath::UEToMeters)
 	};
-	b3CreateCapsuleShape(BodyId, &Def, &Capsule);
+	TrackBox3DShape(b3CreateCapsuleShape(BodyId, &Def, &Capsule));
 }

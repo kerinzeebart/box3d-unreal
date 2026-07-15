@@ -11,6 +11,7 @@
 
 #include "Box3DBodyComponent.h"
 #include "Box3DBoxShapeComponent.h"
+#include "Box3DMath.h"
 #include "Box3DSphereShapeComponent.h"
 #include "Box3DWorldSubsystem.h"
 #include "Engine/Engine.h"
@@ -415,6 +416,75 @@ bool FBox3DCurrentFixedStepPoseTest::RunTest(const FString& Parameters)
 		}
 	}
 	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DExplicitShapeOwnershipTest, "Box3D.Components.ExplicitShapeOwnershipAndRemoval", Box3DComponentTestFlags)
+bool FBox3DExplicitShapeOwnershipTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("Box3DExplicitShapeOwnership"));
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->GetWorldSettings()->NotifyBeginPlay();
+	World->GetWorldSettings()->NotifyMatchStarted();
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+			return false;
+		}
+
+		AActor* Actor = World->SpawnActor<AActor>();
+		UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(Actor);
+		Actor->SetRootComponent(Body);
+		Body->BodyType = EBox3DBodyType::Static;
+		Body->RegisterComponent();
+
+		UBox3DBoxShapeComponent* Shape = NewObject<UBox3DBoxShapeComponent>(Actor);
+		Shape->HalfExtent = FVector(10.0, 20.0, 30.0);
+		Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+		Shape->SetRelativeLocation(FVector(100.0, 0.0, 0.0));
+		Shape->SetRelativeRotation(FRotator(0.0, 90.0, 0.0));
+		Shape->RegisterComponent();
+
+		const b3ShapeId InitialShapeId = Shape->GetBox3DShapeId();
+		bOk &= TestTrue(TEXT("Shape records its owning body"), Shape->GetOwningBody() == Body);
+		bOk &= TestTrue(TEXT("Shape records a valid native id"), b3Shape_IsValid(InitialShapeId));
+		bOk &= TestEqual(TEXT("One explicit shape exists"),
+			b3World_GetCounters(Subsystem->GetBox3DWorldId()).shapeCount, 1);
+
+		const b3AABB Aabb = b3Shape_GetAABB(InitialShapeId);
+		const FVector Center = Box3DMath::ToUEVector({
+			0.5f * (Aabb.lowerBound.x + Aabb.upperBound.x),
+			0.5f * (Aabb.lowerBound.y + Aabb.upperBound.y),
+			0.5f * (Aabb.lowerBound.z + Aabb.upperBound.z) });
+		const FVector HalfExtent = Box3DMath::ToUEVector({
+			0.5f * (Aabb.upperBound.x - Aabb.lowerBound.x),
+			0.5f * (Aabb.upperBound.y - Aabb.lowerBound.y),
+			0.5f * (Aabb.upperBound.z - Aabb.lowerBound.z) }).GetAbs();
+		bOk &= TestEqual(TEXT("Shape keeps its local offset"), Center.X, 100.0, 0.1);
+		bOk &= TestTrue(TEXT("Shape keeps its local rotation (X extent is rotated from Y)"),
+			HalfExtent.X > HalfExtent.Y);
+
+		Shape->UnregisterComponent();
+		bOk &= TestFalse(TEXT("Unregister destroys the native shape"), b3Shape_IsValid(InitialShapeId));
+		bOk &= TestEqual(TEXT("Unregister removes the native shape from the world"),
+			b3World_GetCounters(Subsystem->GetBox3DWorldId()).shapeCount, 0);
+
+		Shape->RegisterComponent();
+		bOk &= TestTrue(TEXT("Re-register creates a replacement native shape"),
+			b3Shape_IsValid(Shape->GetBox3DShapeId()));
+		bOk &= TestEqual(TEXT("Re-register restores one explicit shape"),
+			b3World_GetCounters(Subsystem->GetBox3DWorldId()).shapeCount, 1);
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return bOk;
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -20,10 +20,11 @@ void UBox3DBoxShapeComponent::CreateBox3DShapes(UBox3DBodyComponent* Body, b3Bod
 	const FTransform Local = GetShapeLocalTransform();
 	if (Local.Equals(FTransform::Identity, 1e-6))
 	{
-		b3CreateHullShape(BodyId, &Def, &Hull.base);
+		TrackBox3DShape(b3CreateHullShape(BodyId, &Def, &Hull.base));
 	}
 	else
 	{
-		b3CreateTransformedHullShape(BodyId, &Def, &Hull.base, Box3DMath::ToB3LocalTransform(Local), b3Vec3{ 1.0f, 1.0f, 1.0f });
+		TrackBox3DShape(b3CreateTransformedHullShape(BodyId, &Def, &Hull.base,
+			Box3DMath::ToB3LocalTransform(Local), b3Vec3{ 1.0f, 1.0f, 1.0f }));
 	}
 }
