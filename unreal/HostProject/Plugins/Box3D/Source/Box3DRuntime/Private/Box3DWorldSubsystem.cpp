@@ -7,6 +7,7 @@
 #include "Box3DDebugDraw.h"
 #include "Box3DMath.h"
 #include "Box3DRuntimeLog.h"
+#include "Box3DSettings.h"
 #include "Box3DSphereShapeComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -58,7 +59,11 @@ void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	const int32 AutoWorkers = FMath::Clamp(FPlatformMisc::NumberOfCoresIncludingHyperthreads() / 2, 1, 8);
 
 	b3WorldDef WorldDef = b3DefaultWorldDef();
-	WorldDef.gravity = Box3DMath::ToB3Vector(FVector(0.0, 0.0, GetWorld()->GetGravityZ()));
+	const UBox3DSettings* Settings = GetDefault<UBox3DSettings>();
+	const FVector GravityCmPerSecondSquared = Settings->bUseWorldGravity
+		? FVector(0.0, 0.0, GetWorld()->GetGravityZ())
+		: Settings->GravityCmPerSecondSquared;
+	WorldDef.gravity = Box3DMath::ToB3Vector(GravityCmPerSecondSquared);
 	WorldDef.workerCount = RequestedWorkers > 0 ? RequestedWorkers : AutoWorkers;
 
 	const int32 WorldCountBeforeCreate = b3GetWorldCount();

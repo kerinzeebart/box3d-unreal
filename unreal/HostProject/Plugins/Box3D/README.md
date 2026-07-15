@@ -46,7 +46,12 @@ Box3D-UMCP promotes a dynamic driven component to `Movable` and disables active 
 
 ## Configuration and debugging
 
-The current core controls are `box3d.*` console variables (fixed Hz, substeps, workers, debug draw, and hit threshold). They are sampled at world creation unless an API explicitly documents a live update. Use debug draw to confirm Box3D is simulating an actor.
+Configure the solver under **Project Settings → Plugins → Box3D-UMCP**. Fixed
+Hz, substeps, workers, gravity policy, and hit-event threshold are sampled when
+a game/PIE world is created, so restart Play or Simulate after changing them.
+Debug draw is live. The same controls remain available as `box3d.*` console
+variables for automation and command-line workflows. Use debug draw to confirm
+Box3D is simulating an actor.
 
 ## Caveats
 

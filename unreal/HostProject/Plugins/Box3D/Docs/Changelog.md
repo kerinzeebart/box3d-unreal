@@ -19,6 +19,11 @@ Marketplace-readiness pass plus runtime ownership-safety updates.
   the native body/shape/joint counters before `b3DestroyWorld`, while
   `Box3D.World.MultiWorldIsolation` verifies independent worlds, their bodies,
   and full count recovery after both are destroyed.
+- **Configuration:** added **Project Settings → Plugins → Box3D-UMCP** for
+  fixed Hz, substeps, workers, gravity policy, hit-event threshold, debug draw,
+  and the development smoke test. World-creation settings retain the existing
+  `box3d.*` CVar contract; an optional fixed UE-space gravity vector is covered
+  by Automation along with the CVar bindings.
 - **Product docs:** added a plugin quickstart under `README.md` using the
   production name **Box3D-UMCP**. `Pharaon Physics` is documented as the boat
   tech demo, not the plugin or public API name.
