@@ -5,7 +5,16 @@ Catto) as its simulation backend; see [README](../README.md) for attribution.
 
 ## 0.2.0 — beta (in development)
 
-Marketplace-readiness pass; no simulation behavior changes.
+Marketplace-readiness pass plus runtime ownership-safety updates.
+
+- **Runtime safety:** explicit Box/Sphere/Capsule shape components now retain
+  their native IDs, honor local offset/rotation, and destroy native shapes on
+  unregister. Box3D takes exclusive transform ownership by disabling active
+  Chaos simulation on the driven primitive while preserving UE collision and
+  overlap configuration. Added Automation coverage for both behaviors.
+- **Product docs:** added a plugin quickstart under `README.md` using the
+  production name **Box3D-UMCP**. `Pharaon Physics` is documented as the boat
+  tech demo, not the plugin or public API name.
 
 - **Docs restructure:** developer/build workflow moved out of the README into a
   dedicated `Docs/Building.md`; README install flow rewritten for a Fab buyer

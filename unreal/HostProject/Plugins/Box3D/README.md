@@ -1,81 +1,74 @@
-# Box3D for Unreal Engine 5.8
+# Box3D-UMCP
 
-A plugin that runs the [Box3D](https://github.com/erincatto/box3d) rigid-body
-physics engine (MIT, © Erin Catto) as the simulation backend for Unreal actors,
-with the Unreal Editor as the authoring frontend. Box3D drives the transforms of
-your actors; Chaos is not involved.
+Box3D-UMCP is a UE 5.8 bolt-on rigid-body solver built with Erin Catto's [Box3D](https://github.com/erincatto/box3d). It complements Unreal's Chaos physics; it does not replace it.
 
-> **Status: beta, UE 5.8.** The physics backend and the editor authoring flow are
-> verified end-to-end on macOS. The Windows (Win64) DLL path is implemented but
-> not yet validated on a Windows machine. See
-> [Docs/Limitations.md](Docs/Limitations.md) for exactly what is and isn't done
-> (platforms, Blueprint API breadth, joints).
-
-## What you get
-
-- **Add-a-component-and-go authoring.** Drop a `Box3DBodyComponent` onto any
-  actor that has a Static Mesh and press *Simulate* — a collision box is
-  auto-derived from the mesh bounds and Box3D takes over the actor. No manual
-  shape setup required. ([verified](Docs/Usage.md#quick-start))
-- **A fixed-timestep world per level** (`UBox3DWorldSubsystem`, 60 Hz, runs in
-  PIE / Simulate-In-Editor), tunable via `box3d.*` console variables.
-- **Body, shape, and instanced-bodies components** for hand-authored or
-  high-body-count scenes.
-- **Four ported demo scenes** (box stack, falling boxes, large pyramid,
-  dominoes) with in-viewport preview before Simulate.
-- **In-Simulate interaction:** Shift+LMB shoots a projectile, Ctrl+LMB grabs and
-  drags a body.
-- **Take Recorder capture** of a running simulation into a Level Sequence (tier 1).
+`Box3D-UMCP` is the production plugin name. **Pharaon Physics** is the boat tech demo supplied by `Box3DDemos` and is not the runtime API or plugin identity.
 
 ## Requirements
 
-- Unreal Engine **5.8**.
-- **macOS** (Apple Silicon or Intel — the bundled static lib is universal) is the
-  validated platform. **Windows (Win64)** has an implemented DLL path that is not
-  yet validated; **Linux** has a lib slot but is unverified. See
-  [Limitations](Docs/Limitations.md#platforms).
+- Unreal Engine 5.8.
+- A prebuilt Box3D native artifact that matches `BOX3D_DOUBLE_PRECISION=ON`.
+- macOS is the validated development platform. Win64 and Linux build paths exist but require platform CI validation before release claims.
 
 ## Install
 
-The plugin package ships with its precompiled binaries and the prebuilt
-double-precision native library, so you can drop it in and go:
+For a packaged build, copy the `Box3D` plugin directory into your project's `Plugins/` directory, enable it in **Edit → Plugins**, and restart the editor.
 
-1. Copy the `Box3D` folder into your project's `Plugins/` directory (create it if
-   it doesn't exist) — or install it through the Epic Games Launcher / Fab and add
-   it to your project.
-2. Launch the project. If the editor prompts to rebuild missing modules, accept.
-3. Open **Edit → Plugins**, find **Box3D** under the *Physics* category, enable it,
-   and **restart the editor**.
+For source builds, build the C17 Box3D library first, then the editor target:
 
-Then follow the [quick start](Docs/Usage.md#quick-start): add a `Box3DBodyComponent`
-to a mesh actor and press **Simulate**.
+```sh
+cd repo
+scripts/build_ue_lib.sh
+"/Users/Shared/Epic Games/UE_5.8/Engine/Build/BatchFiles/Mac/Build.sh" \
+  HostProjectEditor Mac Development \
+  -project="$(pwd)/unreal/HostProject/HostProject.uproject"
+```
 
-> **Building from source?** The native-library build (`build_ue_lib.sh`), the
-> double-precision requirement, per-platform lib slots, and the deploy scripts are
-> all covered in **[Docs/Building.md](Docs/Building.md)**.
+See [Docs/Building.md](Docs/Building.md) for platform details and deployment into an existing project.
 
-## Documentation
+## Quick start
 
-- **[Docs/Usage.md](Docs/Usage.md)** — how to use it: the authoring workflow,
-  every component and its properties, console variables, the demo scenes, the
-  Take Recorder flow, coordinate conventions, and the Blueprint surface.
-- **[Docs/Limitations.md](Docs/Limitations.md)** — current limitations and known
-  issues, stated honestly.
-- **[Docs/Building.md](Docs/Building.md)** — for developers: building the native
-  double-precision library, per-platform lib slots, and the deploy scripts.
-- **[Docs/Changelog.md](Docs/Changelog.md)** — version history.
+1. Add a `Box3D Body Component` to a mesh actor.
+2. Set the body type to **Dynamic** and start PIE or Simulate.
+3. With no explicit shapes, Box3D-UMCP creates a bounds-box shape from the root static mesh.
+4. For compound collision, attach Box, Sphere, or Capsule Box3D shape components under the body component.
 
-## Licensing / attribution
+Box3D-UMCP promotes a dynamic driven component to `Movable` and disables active **Chaos Simulate Physics** on that primitive, so exactly one solver owns transform motion. UE collision and overlap configuration remains available to gameplay.
 
-The underlying [Box3D](https://github.com/erincatto/box3d) physics engine is
-MIT-licensed, © Erin Catto. This plugin is an **unofficial** integration: it wraps
-a prebuilt Box3D library and adds the Unreal-side code (world subsystem,
-components, demos, editor integration). It is **not affiliated with or endorsed by
-Erin Catto or the Box3D project**.
+## Features
 
-- The Box3D headers under `Source/Box3DLibrary/include/box3d/` are **unmodified**
-  upstream code; the native library is built from upstream Box3D sources (see
-  [Docs/Building.md](Docs/Building.md)).
-- The Unreal-side plugin code is the plugin author's own work.
-- Box3D's MIT license is preserved and redistributed with the plugin. When in
-  doubt, the upstream project's `LICENSE` governs the Box3D portion.
+- One fixed-step Box3D world per supported game/PIE world.
+- Central UE cm / Box3D m and handedness conversion, double-precision world positions, move-event synchronization, and render interpolation.
+- Box, sphere, and capsule shapes; mesh-bounds auto shape; instanced bodies for large scenes.
+- Contact, sensor, hit, raycast, force/impulse, sleep, and joint runtime APIs.
+- Simulate interaction: Shift+LMB shoots and Ctrl+LMB drags Box3D bodies.
+- Tier-1 Take Recorder workflow and Box3DDemos, including the Pharaon boat tech demo.
+
+## Configuration and debugging
+
+The current core controls are `box3d.*` console variables (fixed Hz, substeps, workers, debug draw, and hit threshold). They are sampled at world creation unless an API explicitly documents a live update. Use debug draw to confirm Box3D is simulating an actor.
+
+## Caveats
+
+- This is a bolt-on solver: Box3D and Chaos bodies do not collide with one another.
+- Current mesh auto collision uses local bounds, not `UBodySetup` simple/complex collision. Triangle meshes, height fields, terrain, skeletal meshes, and collision cooking are not production-ready paths yet.
+- Explicit child shape offsets are relative to the body component. When root-driving a mesh actor, keep the body component at identity relative transform.
+- Debug draw of large static geometry is intentionally a development tool, not a production renderer.
+- Deterministic replay requires stable call order, fixed settings, and platform FP policy; see [Docs/Determinism.md](Docs/Determinism.md).
+
+## Validation
+
+The current development workflow builds the editor and runs:
+
+```sh
+"/Users/Shared/Epic Games/UE_5.8/Engine/Binaries/Mac/UnrealEditor-Cmd" \
+  "$(pwd)/unreal/HostProject/HostProject.uproject" \
+  -ExecCmds="Automation RunTests Box3D; Quit" \
+  -unattended -nullrhi -nosplash -stdout -FullStdOutLogOutput
+```
+
+See [Docs/Limitations.md](Docs/Limitations.md), [Docs/Changelog.md](Docs/Changelog.md), and [Docs/ThirdPartyNotices.md](Docs/ThirdPartyNotices.md) before shipping.
+
+## Licensing
+
+Box3D is MIT-licensed, © Erin Catto. Box3D-UMCP is an unofficial integration and is not affiliated with or endorsed by Erin Catto or the Box3D project. The bundled upstream headers remain unmodified; see [Docs/ThirdPartyNotices.md](Docs/ThirdPartyNotices.md) and the plugin `LICENSE` for redistribution terms.
