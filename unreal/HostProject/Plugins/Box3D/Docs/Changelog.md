@@ -24,6 +24,10 @@ Marketplace-readiness pass plus runtime ownership-safety updates.
   and the development smoke test. World-creation settings retain the existing
   `box3d.*` CVar contract; an optional fixed UE-space gravity vector is covered
   by Automation along with the CVar bindings.
+- **Native ABI:** the macOS/Linux native build now pins static linkage and
+  enabled SIMD instead of inheriting stale CMake-cache values. It generates a
+  packaged `BuildProvenance.txt` with source revision, CMake options, compiler,
+  and SHA-256 hashes for the archive and copied headers.
 - **Product docs:** added a plugin quickstart under `README.md` using the
   production name **Box3D-UMCP**. `Pharaon Physics` is documented as the boat
   tech demo, not the plugin or public API name.

@@ -5,9 +5,11 @@ using UnrealBuildTool;
 
 // External module wrapping the prebuilt Box3D static library.
 // Populate lib/ and include/ by running scripts/build_ue_lib.sh (or .bat) at
-// the repo root. The library MUST be built with BOX3D_DOUBLE_PRECISION=ON to
-// match the define below -- Box3D renames b3CreateWorld per precision, so a
-// mismatch fails at link time by design.
+// the repo root. On macOS/Linux the script also writes BuildProvenance.txt next
+// to the copied artifact so a release can verify revision, CMake options, and
+// archive/header hashes. The library MUST be built with
+// BOX3D_DOUBLE_PRECISION=ON to match the define below -- Box3D renames
+// b3CreateWorld per precision, so a mismatch fails at link time by design.
 public class Box3DLibrary : ModuleRules
 {
 	public Box3DLibrary(ReadOnlyTargetRules Target) : base(Target)
