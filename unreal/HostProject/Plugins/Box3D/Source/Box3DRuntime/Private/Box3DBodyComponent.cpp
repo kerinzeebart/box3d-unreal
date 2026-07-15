@@ -410,31 +410,43 @@ void UBox3DBodyComponent::ApplySimTransform(const FTransform& NewTransform)
 void UBox3DBodyComponent::HandleDrivenTransformUpdated(
 	USceneComponent* UpdatedComponent, EUpdateTransformFlags /*UpdateTransformFlags*/, ETeleportType /*Teleport*/)
 {
-	if (bApplyingSimTransform || !UpdatedComponent || !b3Body_IsValid(BodyId))
+	if (bApplyingSimTransform || !UpdatedComponent || !Subsystem)
 	{
-		return;
-	}
-	if (Subsystem && Subsystem->IsStepping())
-	{
-		// Never touch the b3 world mid-step; the step's own move event will
-		// overwrite this pose anyway.
 		return;
 	}
 
-	// External move (editor gizmo during Simulate, SetActorLocation from
-	// script): teleport the body there, kill its momentum, and wake it so the
-	// simulation resumes from the authored pose.
+	const TSharedPtr<FBox3DCommandEndpoint, ESPMode::ThreadSafe> Endpoint = Subsystem->GetCommandEndpoint();
+	if (!Endpoint)
+	{
+		return;
+	}
+
 	const FTransform NewWorld = UpdatedComponent->GetComponentTransform();
-	b3Body_SetTransform(BodyId, Box3DMath::ToB3Pos(NewWorld.GetLocation()), Box3DMath::ToB3Quat(NewWorld.GetRotation()));
-	b3Body_SetLinearVelocity(BodyId, b3Vec3_zero);
-	b3Body_SetAngularVelocity(BodyId, b3Vec3_zero);
-	b3Body_SetAwake(BodyId, true);
+	const TWeakObjectPtr<UBox3DBodyComponent> WeakThis(this);
+	Endpoint->Submit([WeakThis, NewWorld](UBox3DWorldSubsystem& CommandSubsystem)
+		{
+			UBox3DBodyComponent* Body = WeakThis.Get();
+			if (!Body || Body->Subsystem != &CommandSubsystem || CommandSubsystem.IsStepping() ||
+				!b3Body_IsValid(Body->BodyId))
+			{
+				return;
+			}
 
-	// Reset interpolation history so render sync does not blend back toward
-	// the pre-teleport pose.
-	PrevStepTransform = NewWorld;
-	CurrStepTransform = NewWorld;
-	bHasPendingMotion = false;
+			// External move (editor gizmo during Simulate, SetActorLocation from
+			// script): teleport at the next authoritative boundary, kill momentum,
+			// and wake so simulation resumes from the authored pose.
+			b3Body_SetTransform(Body->BodyId, Box3DMath::ToB3Pos(NewWorld.GetLocation()),
+				Box3DMath::ToB3Quat(NewWorld.GetRotation()));
+			b3Body_SetLinearVelocity(Body->BodyId, b3Vec3_zero);
+			b3Body_SetAngularVelocity(Body->BodyId, b3Vec3_zero);
+			b3Body_SetAwake(Body->BodyId, true);
+
+			// Reset interpolation history so render sync does not blend back toward
+			// the pre-teleport pose.
+			Body->PrevStepTransform = NewWorld;
+			Body->CurrStepTransform = NewWorld;
+			Body->bHasPendingMotion = false;
+		});
 }
 
 bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)

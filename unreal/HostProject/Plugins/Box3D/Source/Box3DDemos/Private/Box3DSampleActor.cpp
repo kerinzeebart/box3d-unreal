@@ -96,6 +96,15 @@ void ABox3DSampleActor::BeginPlay()
 
 	BuildScene();
 
+	// The instances/body actors are each world-space Box3D bodies. The demo
+	// actor itself is their editor-facing group handle, so root-transform
+	// changes must be pushed to every member as one rigid transform. A gizmo
+	// callback only submits to the world command endpoint; it never touches
+	// Box3D directly.
+	LastActorTransform = GetActorTransform();
+	SceneRootTransformUpdatedHandle = SceneRoot->TransformUpdated.AddUObject(this,
+		&ABox3DSampleActor::HandleSceneRootTransformUpdated);
+
 	// Report the count from whichever path built the bodies: actor mode fills
 	// BodyActors, instanced mode fills the ISM component. Logging only the ISM
 	// count printed a misleading "0 bodies" for actor-mode demos.
@@ -106,6 +115,11 @@ void ABox3DSampleActor::BeginPlay()
 
 void ABox3DSampleActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (SceneRoot && SceneRootTransformUpdatedHandle.IsValid())
+	{
+		SceneRoot->TransformUpdated.Remove(SceneRootTransformUpdatedHandle);
+		SceneRootTransformUpdatedHandle.Reset();
+	}
 	if (b3Body_IsValid(GroundBodyId))
 	{
 		checkf(!Subsystem || !Subsystem->IsStepping(), TEXT("Cannot destroy Box3D bodies during a simulation step"));
@@ -190,4 +204,99 @@ b3BodyId ABox3DSampleActor::GetBodyIdAt(int32 Index) const
 		return BodyActors.IsValidIndex(Index) ? BodyActors[Index]->GetBodyComponent()->GetBodyId() : b3_nullBodyId;
 	}
 	return Bodies->GetBox3DBodyId(Index);
+}
+
+void ABox3DSampleActor::HandleSceneRootTransformUpdated(USceneComponent* UpdatedComponent,
+	EUpdateTransformFlags /*UpdateTransformFlags*/, ETeleportType /*Teleport*/)
+{
+	if (bRestoringUnsupportedScale || UpdatedComponent != SceneRoot || !Subsystem)
+	{
+		return;
+	}
+
+	FTransform CurrentTransform = GetActorTransform();
+	const FVector PreviousScale = LastActorTransform.GetScale3D();
+	if (!CurrentTransform.GetScale3D().Equals(PreviousScale, KINDA_SMALL_NUMBER))
+	{
+		// Resizing a live compound would require recreating every collision shape.
+		// Refuse the visual-only scale change so the actor stays truthful: moving
+		// and rotating the group are supported, live scaling is not.
+		if (!bWarnedAboutUnsupportedScale)
+		{
+			UE_LOG(LogBox3D, Warning,
+				TEXT("%s: live scaling of a Box3D demo is unsupported; scale was restored. Move or rotate the demo actor instead."),
+				*GetName());
+			bWarnedAboutUnsupportedScale = true;
+		}
+		bRestoringUnsupportedScale = true;
+		SceneRoot->SetWorldScale3D(PreviousScale);
+		bRestoringUnsupportedScale = false;
+		CurrentTransform = GetActorTransform();
+	}
+
+	FTransform PreviousRigid = LastActorTransform;
+	PreviousRigid.SetScale3D(FVector::OneVector);
+	FTransform CurrentRigid = CurrentTransform;
+	CurrentRigid.SetScale3D(FVector::OneVector);
+	if (CurrentRigid.Equals(PreviousRigid, KINDA_SMALL_NUMBER))
+	{
+		LastActorTransform = CurrentTransform;
+		return;
+	}
+
+	const FTransform Delta = CurrentRigid * PreviousRigid.Inverse();
+	LastActorTransform = CurrentTransform;
+
+	const TSharedPtr<FBox3DCommandEndpoint, ESPMode::ThreadSafe> Endpoint = Subsystem->GetCommandEndpoint();
+	if (!Endpoint)
+	{
+		return;
+	}
+
+	const TWeakObjectPtr<ABox3DSampleActor> WeakThis(this);
+	Endpoint->Submit([WeakThis, Delta](UBox3DWorldSubsystem& CommandSubsystem)
+		{
+			ABox3DSampleActor* Demo = WeakThis.Get();
+			if (!Demo || Demo->Subsystem != &CommandSubsystem || CommandSubsystem.IsStepping())
+			{
+				return;
+			}
+
+			// Include the static ground so a selected demo remains a self-contained
+			// simulation after an editor move. Rotations preserve motion by rotating
+			// each dynamic body's linear and angular velocity into the new frame.
+			Demo->ApplyGroupTransformToBody(Demo->GroundBodyId, Delta);
+			const int32 BodyCount = Demo->bUseActorBodies
+				? Demo->BodyActors.Num()
+				: (Demo->Bodies ? Demo->Bodies->GetBox3DBodyCount() : 0);
+			for (int32 Index = 0; Index < BodyCount; ++Index)
+			{
+				Demo->ApplyGroupTransformToBody(Demo->GetBodyIdAt(Index), Delta);
+			}
+		});
+}
+
+void ABox3DSampleActor::ApplyGroupTransformToBody(b3BodyId BodyId, const FTransform& GroupDelta) const
+{
+	if (!b3Body_IsValid(BodyId))
+	{
+		return;
+	}
+
+	const FQuat DeltaRotation = GroupDelta.GetRotation();
+	FQuat NewRotation = DeltaRotation * Box3DMath::ToUEQuat(b3Body_GetRotation(BodyId));
+	NewRotation.Normalize();
+	const FVector NewPosition = GroupDelta.TransformPosition(Box3DMath::ToUEPos(b3Body_GetPosition(BodyId)));
+	b3Body_SetTransform(BodyId, Box3DMath::ToB3Pos(NewPosition), Box3DMath::ToB3Quat(NewRotation));
+
+	if (b3Body_GetType(BodyId) == b3_staticBody)
+	{
+		return;
+	}
+
+	const FVector NewLinearVelocity = DeltaRotation.RotateVector(Box3DMath::ToUEVelocity(b3Body_GetLinearVelocity(BodyId)));
+	const FVector NewAngularVelocity = DeltaRotation.RotateVector(Box3DMath::ToUEAngularVelocity(b3Body_GetAngularVelocity(BodyId)));
+	b3Body_SetLinearVelocity(BodyId, Box3DMath::ToB3Velocity(NewLinearVelocity));
+	b3Body_SetAngularVelocity(BodyId, Box3DMath::ToB3AngularVelocity(NewAngularVelocity));
+	b3Body_SetAwake(BodyId, true);
 }

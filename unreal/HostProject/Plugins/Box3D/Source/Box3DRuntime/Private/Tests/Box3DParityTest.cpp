@@ -309,6 +309,70 @@ bool FBox3DParityGizmoWritebackTest::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DParityLateExternalTransformTest,
+	"Box3D.Parity.LateExternalTransformDefersToNextStep", Box3DParityTestFlags)
+bool FBox3DParityLateExternalTransformTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = CreateParityTestWorld(TEXT("Box3DParityLateExternalTransform"));
+	UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+	AActor* Actor = World->SpawnActor<AActor>();
+	UBox3DBodyComponent* Body = NewObject<UBox3DBodyComponent>(Actor);
+	Actor->SetRootComponent(Body);
+	Body->BodyType = EBox3DBodyType::Dynamic;
+	Body->SetWorldLocation(FVector(0.0, 0.0, 500.0));
+	Body->RegisterComponent();
+	UBox3DSphereShapeComponent* Shape = NewObject<UBox3DSphereShapeComponent>(Actor);
+	Shape->Radius = 25.0f;
+	Shape->AttachToComponent(Body, FAttachmentTransformRules::KeepRelativeTransform);
+	Shape->RegisterComponent();
+	const FVector SeedLinearVelocity(120.0, -80.0, 35.0);
+	const FVector SeedAngularVelocity(0.4, -0.6, 0.9);
+	b3Body_SetLinearVelocity(Body->GetBodyId(), Box3DMath::ToB3Velocity(SeedLinearVelocity));
+	b3Body_SetAngularVelocity(Body->GetBodyId(), Box3DMath::ToB3AngularVelocity(SeedAngularVelocity));
+
+	const FVector RequestedLocation(700.0, -350.0, 450.0);
+	bool bNativeBodyStayedAtPreCommandPose = false;
+	bool bDeferredTeleportObservedAtSafeBoundary = false;
+	const FDelegateHandle Handle = Subsystem->OnPreStep.AddLambda(
+		[Body, Actor, RequestedLocation, &bNativeBodyStayedAtPreCommandPose,
+			&bDeferredTeleportObservedAtSafeBoundary](UBox3DWorldSubsystem& InSubsystem, int64 StepIndex)
+		{
+			if (StepIndex == 0)
+			{
+				Actor->SetActorLocation(RequestedLocation, false, nullptr, ETeleportType::TeleportPhysics);
+				bNativeBodyStayedAtPreCommandPose = !Box3DMath::ToUEPos(b3Body_GetPosition(Body->GetBodyId()))
+					.Equals(RequestedLocation, 0.01);
+			}
+			else if (StepIndex == 1)
+			{
+				bDeferredTeleportObservedAtSafeBoundary =
+					Box3DMath::ToUEPos(b3Body_GetPosition(Body->GetBodyId())).Equals(RequestedLocation, 0.01) &&
+					b3LengthSquared(b3Body_GetLinearVelocity(Body->GetBodyId())) == 0.0f &&
+					b3LengthSquared(b3Body_GetAngularVelocity(Body->GetBodyId())) == 0.0f &&
+					b3Body_IsAwake(Body->GetBodyId());
+			}
+		});
+
+	Subsystem->Tick(Subsystem->GetFixedTimeStep());
+	bool bOk = TestTrue(TEXT("External transform after endpoint drain is queued, not applied in the active step"),
+		bNativeBodyStayedAtPreCommandPose);
+	bOk &= TestFalse(TEXT("Late external transform is not silently consumed by the active step"),
+		Box3DMath::ToUEPos(b3Body_GetPosition(Body->GetBodyId())).Equals(RequestedLocation, 1.0));
+
+	Subsystem->Tick(Subsystem->GetFixedTimeStep());
+	Subsystem->OnPreStep.Remove(Handle);
+	bOk &= TestTrue(TEXT("Deferred transform zeroes momentum and wakes at the next safe boundary"),
+		bDeferredTeleportObservedAtSafeBoundary);
+	const FVector AppliedLocation = Box3DMath::ToUEPos(b3Body_GetPosition(Body->GetBodyId()));
+	bOk &= TestEqual(TEXT("Late external transform applies at the following safe boundary"), AppliedLocation.X,
+		RequestedLocation.X, 1.0);
+	bOk &= TestEqual(TEXT("Late external transform preserves requested Y"), AppliedLocation.Y,
+		RequestedLocation.Y, 1.0);
+
+	DestroyParityTestWorld(World);
+	return bOk;
+}
+
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DStaticMobilityTest, "Box3D.Parity.StaticMobilityMeshBecomesMovable", Box3DParityTestFlags)
 bool FBox3DStaticMobilityTest::RunTest(const FString& Parameters)

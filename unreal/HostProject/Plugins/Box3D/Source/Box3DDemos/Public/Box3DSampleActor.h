@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "Components/SceneComponent.h"
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 
@@ -21,8 +22,8 @@ class UStaticMeshComponent;
  * Base for ported Box3D demo scenes (mirrors samples/sample.h minus host/UI).
  * Provides a visual+physical ground slab and an instanced-bodies component for
  * the dynamic bodies; subclasses implement BuildScene() with positions in cm
- * relative to the actor location (actor rotation is ignored — demos are
- * placed, not oriented).
+ * relative to the actor location. Initial actor rotation is ignored to preserve
+ * the upstream ports; live group moves support translation and rotation.
  *
  * Coordinate note: the upstream samples are Y-up; ports map sample (x, y, z)
  * to UE (X, Z-up swap) per file. The resulting scene is the mirror image of
@@ -97,6 +98,15 @@ private:
 	int32 AddBodyActor(const FVector& RelCenter, const FQuat& Rotation, bool bSphere, const FVector& HalfExtentCm,
 		float Density, float Friction, float Restitution);
 
+	/**
+	 * The demo actor is the authoring handle for its many Box3D bodies. Editor
+	 * gizmo moves arrive on SceneRoot while a game/SIE world is running; queue
+	 * their rigid delta and apply it immediately before the next fixed step.
+	 */
+	void HandleSceneRootTransformUpdated(USceneComponent* UpdatedComponent, EUpdateTransformFlags UpdateTransformFlags,
+		ETeleportType Teleport);
+	void ApplyGroupTransformToBody(b3BodyId BodyId, const FTransform& GroupDelta) const;
+
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ABox3DBodyActor>> BodyActors;
 
@@ -108,4 +118,9 @@ private:
 
 	b3BodyId GroundBodyId = b3_nullBodyId;
 	bool bPreviewBuild = false;
+
+	FDelegateHandle SceneRootTransformUpdatedHandle;
+	FTransform LastActorTransform = FTransform::Identity;
+	bool bRestoringUnsupportedScale = false;
+	bool bWarnedAboutUnsupportedScale = false;
 };
