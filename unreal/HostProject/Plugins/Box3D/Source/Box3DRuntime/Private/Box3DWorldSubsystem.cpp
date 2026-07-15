@@ -241,7 +241,7 @@ void UBox3DWorldSubsystem::DispatchContactEvents()
 		UBox3DBodyComponent* B = ResolveBodyComponent(Hit.shapeIdB);
 		const FVector ImpactPoint = Box3DMath::ToUEPos(Hit.point);
 		const FVector NormalAtoB = Box3DMath::ToUEDirection(Hit.normal);
-		const float ApproachSpeedCmS = Hit.approachSpeed * 100.0f;
+		const float ApproachSpeedCmS = Box3DMath::ToUESpeed(Hit.approachSpeed);
 		if (IsValid(A)) { A->NotifyBox3DHit(IsValid(B) ? B->GetOwner() : nullptr, ImpactPoint, -NormalAtoB, ApproachSpeedCmS); }
 		if (IsValid(B)) { B->NotifyBox3DHit(IsValid(A) ? A->GetOwner() : nullptr, ImpactPoint, NormalAtoB, ApproachSpeedCmS); }
 	}

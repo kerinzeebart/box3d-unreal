@@ -99,6 +99,8 @@ bool FBox3DMathKnownValuesTest::RunTest(const FString& Parameters)
 	// Vectors (velocities/offsets): mirrored and scaled.
 	const b3Vec3 Vel = Box3DMath::ToB3Vector(FVector(0, 0, -981.0));
 	TestEqual(TEXT("Gravity.z"), Vel.z, -9.81f, 1e-4f);
+	TestEqual(TEXT("Speed cm/s -> m/s"), Box3DMath::ToB3Speed(1234.5f), 12.345f, 1e-4f);
+	TestEqual(TEXT("Speed m/s -> cm/s"), Box3DMath::ToUESpeed(12.345f), 1234.5f, 1e-3f);
 
 	// Quaternion: +90 deg UE yaw must take UE +X to UE +Y. Verified through
 	// Box3D's own rotate function: b3 result must be the mirror of the UE result.

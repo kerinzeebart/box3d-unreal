@@ -51,6 +51,18 @@ namespace Box3DMath
 		return FVector(B3.x * MetersToUE, -B3.y * MetersToUE, B3.z * MetersToUE);
 	}
 
+	// --- Scalar speeds (cm/s <-> m/s; magnitudes carry no handedness) ---
+
+	FORCEINLINE float ToB3Speed(float UECentimetersPerSecond)
+	{
+		return float(UECentimetersPerSecond * UEToMeters);
+	}
+
+	FORCEINLINE float ToUESpeed(float B3MetersPerSecond)
+	{
+		return float(B3MetersPerSecond * MetersToUE);
+	}
+
 	// --- Unitless directions ---
 
 	FORCEINLINE b3Vec3 ToB3Direction(const FVector& UE)

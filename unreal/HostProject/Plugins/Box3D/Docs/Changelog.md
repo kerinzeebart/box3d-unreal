@@ -12,6 +12,8 @@ Marketplace-readiness pass plus runtime ownership-safety updates.
   unregister. Box3D takes exclusive transform ownership by disabling active
   Chaos simulation on the driven primitive while preserving UE collision and
   overlap configuration. Added Automation coverage for both behaviors.
+- **Conversion:** contact-hit speed now crosses the UE cm/s ↔ Box3D m/s
+  boundary through named `Box3DMath` helpers, with known-value coverage.
 - **Product docs:** added a plugin quickstart under `README.md` using the
   production name **Box3D-UMCP**. `Pharaon Physics` is documented as the boat
   tech demo, not the plugin or public API name.
