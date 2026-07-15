@@ -14,6 +14,11 @@ Marketplace-readiness pass plus runtime ownership-safety updates.
   overlap configuration. Added Automation coverage for both behaviors.
 - **Conversion:** contact-hit speed now crosses the UE cm/s ↔ Box3D m/s
   boundary through named `Box3DMath` helpers, with known-value coverage.
+- **World lifecycle:** creation and teardown now assert that this subsystem
+  changes Box3D's native world count by exactly one. Teardown diagnostics log
+  the native body/shape/joint counters before `b3DestroyWorld`, while
+  `Box3D.World.MultiWorldIsolation` verifies independent worlds, their bodies,
+  and full count recovery after both are destroyed.
 - **Product docs:** added a plugin quickstart under `README.md` using the
   production name **Box3D-UMCP**. `Pharaon Physics` is documented as the boat
   tech demo, not the plugin or public API name.

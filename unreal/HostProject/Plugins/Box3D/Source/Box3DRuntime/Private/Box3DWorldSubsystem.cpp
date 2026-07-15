@@ -61,8 +61,11 @@ void UBox3DWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	WorldDef.gravity = Box3DMath::ToB3Vector(FVector(0.0, 0.0, GetWorld()->GetGravityZ()));
 	WorldDef.workerCount = RequestedWorkers > 0 ? RequestedWorkers : AutoWorkers;
 
+	const int32 WorldCountBeforeCreate = b3GetWorldCount();
 	WorldId = b3CreateWorld(&WorldDef);
 	checkf(b3World_IsValid(WorldId), TEXT("b3CreateWorld failed (128-world limit reached?)"));
+	checkf(b3GetWorldCount() == WorldCountBeforeCreate + 1,
+		TEXT("Box3D world count did not advance by one when creating %s"), *GetWorld()->GetName());
 
 	b3World_SetHitEventThreshold(WorldId, CVarBox3DHitEventThreshold.GetValueOnGameThread());
 
@@ -80,9 +83,16 @@ void UBox3DWorldSubsystem::Deinitialize()
 	if (b3World_IsValid(WorldId))
 	{
 		ReleaseGrab();
+		const b3Counters CountersBeforeDestroy = b3World_GetCounters(WorldId);
+		const int32 WorldCountBeforeDestroy = b3GetWorldCount();
 		b3DestroyWorld(WorldId);
-		UE_LOG(LogBox3D, Log, TEXT("Box3D world destroyed for %s after %lld steps (%lld move events, worlds alive=%d)"),
-			*GetWorld()->GetName(), StepCount, TotalMoveEvents, b3GetWorldCount());
+		const int32 WorldsAlive = b3GetWorldCount();
+		ensureMsgf(WorldsAlive == WorldCountBeforeDestroy - 1,
+			TEXT("Box3D world teardown did not reduce the native world count for %s: expected %d worlds alive, found %d"),
+			*GetWorld()->GetName(), WorldCountBeforeDestroy - 1, WorldsAlive);
+		UE_LOG(LogBox3D, Log, TEXT("Box3D world destroyed for %s after %lld steps (%lld move events, %d bodies, %d shapes, %d joints before teardown, worlds alive=%d)"),
+			*GetWorld()->GetName(), StepCount, TotalMoveEvents, CountersBeforeDestroy.bodyCount,
+			CountersBeforeDestroy.shapeCount, CountersBeforeDestroy.jointCount, WorldsAlive);
 	}
 	WorldId = b3_nullWorldId;
 	SmokeSphereBodyId = b3_nullBodyId;

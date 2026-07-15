@@ -65,6 +65,7 @@ namespace
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DMultiWorldIsolationTest, "Box3D.World.MultiWorldIsolation", Box3DWorldTestFlags)
 bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 {
+	const int32 WorldCountBaseline = b3GetWorldCount();
 	UWorld* WorldA = MakeIsolatedGameWorld(TEXT("Box3DWorldA"));
 	UWorld* WorldB = MakeIsolatedGameWorld(TEXT("Box3DWorldB"));
 
@@ -78,6 +79,8 @@ bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 			DestroyIsolatedGameWorld(WorldA);
 			return false;
 		}
+		bOk &= TestEqual(TEXT("Two game worlds add exactly two Box3D worlds"),
+			b3GetWorldCount(), WorldCountBaseline + 2);
 
 		// Distinct b3 worlds underpin the two subsystems (b3WorldId is
 		// {index1, generation}; B3_ID_EQUALS is for body/shape ids only).
@@ -90,6 +93,10 @@ bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 		UBox3DBodyComponent* BallA = SpawnFreeFaller(WorldA, StartPos);
 		UBox3DBodyComponent* BallB = SpawnFreeFaller(WorldB, StartPos);
 		bOk &= TestTrue(TEXT("Both balls valid"), BallA->HasValidBody() && BallB->HasValidBody());
+		bOk &= TestEqual(TEXT("World A owns its free-faller before teardown"),
+			b3World_GetCounters(WidA).bodyCount, 1);
+		bOk &= TestEqual(TEXT("World B owns its free-faller before teardown"),
+			b3World_GetCounters(WidB).bodyCount, 1);
 
 		// Step ONLY world A for 1 s.
 		for (int32 i = 0; i < 60; ++i)
@@ -106,6 +113,10 @@ bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 		const double BallBZBeforeDestroy = BallB->GetComponentLocation().Z;
 		DestroyIsolatedGameWorld(WorldA);
 		WorldA = nullptr;
+		bOk &= TestFalse(TEXT("Destroying A invalidates its native world and all of its bodies"),
+			b3World_IsValid(WidA));
+		bOk &= TestEqual(TEXT("Destroying A returns the native world count to B's baseline"),
+			b3GetWorldCount(), WorldCountBaseline + 1);
 
 		bOk &= TestNotNull(TEXT("Subsystem B still alive after A destroyed"),
 			WorldB->GetSubsystem<UBox3DWorldSubsystem>());
@@ -123,6 +134,8 @@ bool FBox3DMultiWorldIsolationTest::RunTest(const FString& Parameters)
 		DestroyIsolatedGameWorld(WorldA);
 	}
 	DestroyIsolatedGameWorld(WorldB);
+	bOk &= TestEqual(TEXT("Destroying all test worlds returns the native world count to baseline"),
+		b3GetWorldCount(), WorldCountBaseline);
 	return bOk;
 }
 
