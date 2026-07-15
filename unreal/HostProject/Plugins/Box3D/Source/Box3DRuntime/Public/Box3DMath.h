@@ -27,6 +27,37 @@ namespace Box3DMath
 	inline constexpr double UEToMeters = 0.01;
 	inline constexpr double MetersToUE = 100.0;
 
+	// --- Scalar lengths (cm <-> m; magnitudes carry no handedness) ---
+
+	FORCEINLINE float ToB3Length(float UECentimeters)
+	{
+		return float(UECentimeters * UEToMeters);
+	}
+
+	/** Double-precision scalar path for gameplay calculations that do not enter
+	 * Box3D directly (for example, hydrodynamics). */
+	FORCEINLINE double ToB3Length(double UECentimeters)
+	{
+		return UECentimeters * UEToMeters;
+	}
+
+	FORCEINLINE float ToUELength(float B3Meters)
+	{
+		return float(B3Meters * MetersToUE);
+	}
+
+	/** Unsigned half-extents/size. Unlike a polar vector, an extent is not
+	 * mirrored on Y: it is a magnitude along each local axis. */
+	FORCEINLINE b3Vec3 ToB3Extent(const FVector& UE)
+	{
+		return { ToB3Length(float(UE.X)), ToB3Length(float(UE.Y)), ToB3Length(float(UE.Z)) };
+	}
+
+	FORCEINLINE FVector ToUEExtent(const b3Vec3& B3)
+	{
+		return FVector(ToUELength(B3.x), ToUELength(B3.y), ToUELength(B3.z));
+	}
+
 	// --- Points (world positions; double precision on both sides) ---
 
 	FORCEINLINE b3Pos ToB3Pos(const FVector& UE)
@@ -61,6 +92,49 @@ namespace Box3DMath
 	FORCEINLINE float ToUESpeed(float B3MetersPerSecond)
 	{
 		return float(B3MetersPerSecond * MetersToUE);
+	}
+
+	// --- Semantic polar vectors (mass remains kg; each has one length factor) ---
+
+	FORCEINLINE b3Vec3 ToB3Velocity(const FVector& UE)
+	{
+		return ToB3Vector(UE);
+	}
+
+	FORCEINLINE FVector ToUEVelocity(const b3Vec3& B3)
+	{
+		return ToUEVector(B3);
+	}
+
+	FORCEINLINE b3Vec3 ToB3Force(const FVector& UE)
+	{
+		return ToB3Vector(UE);
+	}
+
+	FORCEINLINE FVector ToUEForce(const b3Vec3& B3)
+	{
+		return ToUEVector(B3);
+	}
+
+	FORCEINLINE b3Vec3 ToB3LinearImpulse(const FVector& UE)
+	{
+		return ToB3Vector(UE);
+	}
+
+	FORCEINLINE FVector ToUELinearImpulse(const b3Vec3& B3)
+	{
+		return ToUEVector(B3);
+	}
+
+	/** Scalar acceleration changes only by the cm-to-m length factor. */
+	FORCEINLINE float ToB3Acceleration(float UECentimetersPerSecondSquared)
+	{
+		return ToB3Length(UECentimetersPerSecondSquared);
+	}
+
+	FORCEINLINE double ToB3Acceleration(double UECentimetersPerSecondSquared)
+	{
+		return ToB3Length(UECentimetersPerSecondSquared);
 	}
 
 	// --- Unitless directions ---
@@ -118,6 +192,16 @@ namespace Box3DMath
 	FORCEINLINE FVector ToUEAngularImpulse(const b3Vec3& B3)
 	{
 		return FVector(-B3.x * MetersToUESq, B3.y * MetersToUESq, -B3.z * MetersToUESq);
+	}
+
+	FORCEINLINE b3Vec3 ToB3Torque(const FVector& UE)
+	{
+		return ToB3AngularImpulse(UE);
+	}
+
+	FORCEINLINE FVector ToUETorque(const b3Vec3& B3)
+	{
+		return ToUEAngularImpulse(B3);
 	}
 
 	// --- Transforms ---

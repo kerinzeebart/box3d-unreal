@@ -12,8 +12,11 @@ Marketplace-readiness pass plus runtime ownership-safety updates.
   unregister. Box3D takes exclusive transform ownership by disabling active
   Chaos simulation on the driven primitive while preserving UE collision and
   overlap configuration. Added Automation coverage for both behaviors.
-- **Conversion:** contact-hit speed now crosses the UE cm/s ↔ Box3D m/s
-  boundary through named `Box3DMath` helpers, with known-value coverage.
+- **Conversion:** `Box3DMath` now names every scalar/vector contract used at
+  Box3D API boundaries: length/extent, velocity, force, linear impulse, torque,
+  and acceleration, in addition to contact-hit speed. Shape/joint/demos and
+  water paths no longer apply ad-hoc length factors at native calls; known-value
+  tests cover extent (no Y mirror), force, torque, and scalar lengths.
 - **World lifecycle:** creation and teardown now assert that this subsystem
   changes Box3D's native world count by exactly one. Teardown diagnostics log
   the native body/shape/joint counters before `b3DestroyWorld`, while

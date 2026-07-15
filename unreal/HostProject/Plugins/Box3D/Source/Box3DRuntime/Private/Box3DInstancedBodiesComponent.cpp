@@ -69,7 +69,7 @@ int32 UBox3DInstancedBodiesComponent::AddBox3DInstance(const FTransform& WorldTr
 	{
 		case EBox3DShapeKind::Sphere:
 		{
-			const b3Sphere Sphere = { { 0.0f, 0.0f, 0.0f }, float(Size.X * Box3DMath::UEToMeters) };
+			const b3Sphere Sphere = { { 0.0f, 0.0f, 0.0f }, Box3DMath::ToB3Length(float(Size.X)) };
 			b3CreateSphereShape(BodyId, &ShapeDef, &Sphere);
 			break;
 		}
@@ -77,10 +77,8 @@ int32 UBox3DInstancedBodiesComponent::AddBox3DInstance(const FTransform& WorldTr
 		{
 			// Mirroring flips handedness but a box is mirror-symmetric, so only
 			// the extents need converting.
-			const b3BoxHull Hull = b3MakeBoxHull(
-				float(Size.X * Box3DMath::UEToMeters),
-				float(Size.Y * Box3DMath::UEToMeters),
-				float(Size.Z * Box3DMath::UEToMeters));
+			const b3Vec3 Extent = Box3DMath::ToB3Extent(Size);
+			const b3BoxHull Hull = b3MakeBoxHull(Extent.x, Extent.y, Extent.z);
 			b3CreateHullShape(BodyId, &ShapeDef, &Hull.base);
 			break;
 		}

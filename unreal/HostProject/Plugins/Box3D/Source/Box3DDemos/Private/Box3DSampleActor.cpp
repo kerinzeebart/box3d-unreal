@@ -89,10 +89,8 @@ void ABox3DSampleActor::BeginPlay()
 	GroundDef.position = Box3DMath::ToB3Pos(GetActorLocation() - FVector(0, 0, GroundHalfExtent.Z));
 	GroundBodyId = b3CreateBody(Subsystem->GetBox3DWorldId(), &GroundDef);
 
-	const b3BoxHull GroundHull = b3MakeBoxHull(
-		float(GroundHalfExtent.X * Box3DMath::UEToMeters),
-		float(GroundHalfExtent.Y * Box3DMath::UEToMeters),
-		float(GroundHalfExtent.Z * Box3DMath::UEToMeters));
+	const b3Vec3 GroundExtent = Box3DMath::ToB3Extent(GroundHalfExtent);
+	const b3BoxHull GroundHull = b3MakeBoxHull(GroundExtent.x, GroundExtent.y, GroundExtent.z);
 	b3ShapeDef GroundShapeDef = b3DefaultShapeDef();
 	b3CreateHullShape(GroundBodyId, &GroundShapeDef, &GroundHull.base);
 

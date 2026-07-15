@@ -32,20 +32,20 @@ b3JointId UBox3DDistanceJointComponent::CreateBox3DJoint(b3WorldId World, b3Body
 	Def.enableLimit = bEnableLimit;
 	if (bEnableLimit)
 	{
-		Def.minLength = float(MinLength * Box3DMath::UEToMeters);
-		Def.maxLength = float(MaxLength * Box3DMath::UEToMeters);
+		Def.minLength = Box3DMath::ToB3Length(MinLength);
+		Def.maxLength = Box3DMath::ToB3Length(MaxLength);
 	}
 
 	Def.enableMotor = bEnableMotor;
 	if (bEnableMotor)
 	{
 		Def.maxMotorForce = MaxMotorForce;                             // Newtons on both sides
-		Def.motorSpeed = float(MotorSpeed * Box3DMath::UEToMeters);    // cm/s -> m/s
+		Def.motorSpeed = Box3DMath::ToB3Speed(MotorSpeed);
 	}
 
 	if (RestLength > 0.0f)
 	{
-		Def.length = float(RestLength * Box3DMath::UEToMeters);
+		Def.length = Box3DMath::ToB3Length(RestLength);
 	}
 
 	const b3JointId Joint = b3CreateDistanceJoint(World, &Def);
@@ -63,7 +63,7 @@ b3JointId UBox3DDistanceJointComponent::CreateBox3DJoint(b3WorldId World, b3Body
 
 float UBox3DDistanceJointComponent::GetCurrentLength() const
 {
-	return HasValidJoint() ? float(b3DistanceJoint_GetCurrentLength(GetJointId()) * Box3DMath::MetersToUE) : 0.0f;
+	return HasValidJoint() ? Box3DMath::ToUELength(b3DistanceJoint_GetCurrentLength(GetJointId())) : 0.0f;
 }
 
 void UBox3DDistanceJointComponent::SetMotorSpeed(float NewMotorSpeedCmS)
@@ -71,7 +71,7 @@ void UBox3DDistanceJointComponent::SetMotorSpeed(float NewMotorSpeedCmS)
 	MotorSpeed = NewMotorSpeedCmS;
 	if (HasValidJoint())
 	{
-		b3DistanceJoint_SetMotorSpeed(GetJointId(), float(NewMotorSpeedCmS * Box3DMath::UEToMeters));
+		b3DistanceJoint_SetMotorSpeed(GetJointId(), Box3DMath::ToB3Speed(NewMotorSpeedCmS));
 	}
 }
 
@@ -98,6 +98,6 @@ void UBox3DDistanceJointComponent::SetLength(float NewLengthCm)
 	RestLength = NewLengthCm;
 	if (HasValidJoint())
 	{
-		b3DistanceJoint_SetLength(GetJointId(), float(NewLengthCm * Box3DMath::UEToMeters));
+		b3DistanceJoint_SetLength(GetJointId(), Box3DMath::ToB3Length(NewLengthCm));
 	}
 }

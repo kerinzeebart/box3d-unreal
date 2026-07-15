@@ -101,6 +101,20 @@ bool FBox3DMathKnownValuesTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Gravity.z"), Vel.z, -9.81f, 1e-4f);
 	TestEqual(TEXT("Speed cm/s -> m/s"), Box3DMath::ToB3Speed(1234.5f), 12.345f, 1e-4f);
 	TestEqual(TEXT("Speed m/s -> cm/s"), Box3DMath::ToUESpeed(12.345f), 1234.5f, 1e-3f);
+	TestEqual(TEXT("Length cm -> m"), Box3DMath::ToB3Length(250.0f), 2.5f, 1e-5f);
+	TestEqual(TEXT("Length m -> cm"), Box3DMath::ToUELength(2.5f), 250.0f, 1e-4f);
+	const b3Vec3 Extent = Box3DMath::ToB3Extent(FVector(100.0, 200.0, 300.0));
+	TestEqual(TEXT("Extent.x is scaled without mirroring"), Extent.x, 1.0f, 1e-5f);
+	TestEqual(TEXT("Extent.y is scaled without mirroring"), Extent.y, 2.0f, 1e-5f);
+	TestEqual(TEXT("Extent.z is scaled without mirroring"), Extent.z, 3.0f, 1e-5f);
+	const b3Vec3 Force = Box3DMath::ToB3Force(FVector(100.0, -200.0, 300.0));
+	TestEqual(TEXT("Force.x"), Force.x, 1.0f, 1e-5f);
+	TestEqual(TEXT("Force.y mirrors"), Force.y, 2.0f, 1e-5f);
+	TestEqual(TEXT("Force.z"), Force.z, 3.0f, 1e-5f);
+	const b3Vec3 Torque = Box3DMath::ToB3Torque(FVector(10000.0, 20000.0, 30000.0));
+	TestEqual(TEXT("Torque.x mirrors and squares the length scale"), Torque.x, -1.0f, 1e-5f);
+	TestEqual(TEXT("Torque.y squares the length scale"), Torque.y, 2.0f, 1e-5f);
+	TestEqual(TEXT("Torque.z mirrors and squares the length scale"), Torque.z, -3.0f, 1e-5f);
 
 	// Quaternion: +90 deg UE yaw must take UE +X to UE +Y. Verified through
 	// Box3D's own rotate function: b3 result must be the mirror of the UE result.

@@ -35,7 +35,7 @@ namespace
 	void DrawSphereFcn(b3Pos P, float Radius, b3HexColor Color, float /*Alpha*/, void* Context)
 	{
 		DrawDebugSphere(static_cast<const UWorld*>(Context), Box3DMath::ToUEPos(P),
-			float(Radius * Box3DMath::MetersToUE), 12, ToUEColor(Color));
+			Box3DMath::ToUELength(Radius), 12, ToUEColor(Color));
 	}
 
 	void DrawCapsuleFcn(b3Pos P1, b3Pos P2, float Radius, b3HexColor Color, float /*Alpha*/, void* Context)
@@ -43,7 +43,7 @@ namespace
 		const UWorld* World = static_cast<const UWorld*>(Context);
 		const FVector A = Box3DMath::ToUEPos(P1);
 		const FVector B = Box3DMath::ToUEPos(P2);
-		const float RadiusUE = float(Radius * Box3DMath::MetersToUE);
+		const float RadiusUE = Box3DMath::ToUELength(Radius);
 		const FVector Axis = B - A;
 		const double AxisLength = Axis.Length();
 		if (AxisLength < UE_KINDA_SMALL_NUMBER)
@@ -75,7 +75,7 @@ namespace
 	{
 		const FTransform UE = Box3DMath::ToUETransform(Transform);
 		// Extents are unsigned half sizes; only the length scale applies.
-		const FVector ExtentsUE(Extents.x * Box3DMath::MetersToUE, Extents.y * Box3DMath::MetersToUE, Extents.z * Box3DMath::MetersToUE);
+		const FVector ExtentsUE = Box3DMath::ToUEExtent(Extents);
 		DrawDebugBox(static_cast<const UWorld*>(Context), UE.GetLocation(), ExtentsUE, UE.GetRotation(), ToUEColor(Color));
 	}
 }

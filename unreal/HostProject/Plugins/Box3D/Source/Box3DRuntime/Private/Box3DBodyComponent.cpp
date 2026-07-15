@@ -325,10 +325,8 @@ bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
 
 	b3ShapeDef Def = b3DefaultShapeDef();
 	Def.enableHitEvents = bEnableHitEvents;
-	const b3BoxHull Hull = b3MakeBoxHull(
-		float(HalfExtentUE.X * Box3DMath::UEToMeters),
-		float(HalfExtentUE.Y * Box3DMath::UEToMeters),
-		float(HalfExtentUE.Z * Box3DMath::UEToMeters));
+	const b3Vec3 Extent = Box3DMath::ToB3Extent(HalfExtentUE);
+	const b3BoxHull Hull = b3MakeBoxHull(Extent.x, Extent.y, Extent.z);
 
 	if (CenterUE.IsNearlyZero())
 	{
@@ -357,35 +355,35 @@ void UBox3DBodyComponent::AddImpulse(FVector Impulse, bool bWake)
 {
 	if (!HasValidBody()) { return; }
 	BOX3D_ASSERT_NOT_STEPPING();
-	b3Body_ApplyLinearImpulseToCenter(BodyId, Box3DMath::ToB3Vector(Impulse), bWake);
+	b3Body_ApplyLinearImpulseToCenter(BodyId, Box3DMath::ToB3LinearImpulse(Impulse), bWake);
 }
 
 void UBox3DBodyComponent::AddImpulseAtLocation(FVector Impulse, FVector Location, bool bWake)
 {
 	if (!HasValidBody()) { return; }
 	BOX3D_ASSERT_NOT_STEPPING();
-	b3Body_ApplyLinearImpulse(BodyId, Box3DMath::ToB3Vector(Impulse), Box3DMath::ToB3Pos(Location), bWake);
+	b3Body_ApplyLinearImpulse(BodyId, Box3DMath::ToB3LinearImpulse(Impulse), Box3DMath::ToB3Pos(Location), bWake);
 }
 
 void UBox3DBodyComponent::AddForce(FVector Force, bool bWake)
 {
 	if (!HasValidBody()) { return; }
 	BOX3D_ASSERT_NOT_STEPPING();
-	b3Body_ApplyForceToCenter(BodyId, Box3DMath::ToB3Vector(Force), bWake);
+	b3Body_ApplyForceToCenter(BodyId, Box3DMath::ToB3Force(Force), bWake);
 }
 
 void UBox3DBodyComponent::AddForceAtLocation(FVector Force, FVector Location, bool bWake)
 {
 	if (!HasValidBody()) { return; }
 	BOX3D_ASSERT_NOT_STEPPING();
-	b3Body_ApplyForce(BodyId, Box3DMath::ToB3Vector(Force), Box3DMath::ToB3Pos(Location), bWake);
+	b3Body_ApplyForce(BodyId, Box3DMath::ToB3Force(Force), Box3DMath::ToB3Pos(Location), bWake);
 }
 
 void UBox3DBodyComponent::AddTorque(FVector Torque, bool bWake)
 {
 	if (!HasValidBody()) { return; }
 	BOX3D_ASSERT_NOT_STEPPING();
-	b3Body_ApplyTorque(BodyId, Box3DMath::ToB3AngularImpulse(Torque), bWake);
+	b3Body_ApplyTorque(BodyId, Box3DMath::ToB3Torque(Torque), bWake);
 }
 
 void UBox3DBodyComponent::AddAngularImpulse(FVector AngularImpulse, bool bWake)
@@ -399,14 +397,14 @@ void UBox3DBodyComponent::SetLinearVelocity(FVector Velocity)
 {
 	if (!HasValidBody()) { return; }
 	BOX3D_ASSERT_NOT_STEPPING();
-	b3Body_SetLinearVelocity(BodyId, Box3DMath::ToB3Vector(Velocity));
+	b3Body_SetLinearVelocity(BodyId, Box3DMath::ToB3Velocity(Velocity));
 }
 
 FVector UBox3DBodyComponent::GetLinearVelocity() const
 {
 	if (!HasValidBody()) { return FVector::ZeroVector; }
 	BOX3D_ASSERT_NOT_STEPPING();
-	return Box3DMath::ToUEVector(b3Body_GetLinearVelocity(BodyId));
+	return Box3DMath::ToUEVelocity(b3Body_GetLinearVelocity(BodyId));
 }
 
 void UBox3DBodyComponent::SetAngularVelocity(FVector AngularVelocity)

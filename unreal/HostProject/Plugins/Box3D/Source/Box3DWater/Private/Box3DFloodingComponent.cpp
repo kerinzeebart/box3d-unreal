@@ -122,7 +122,7 @@ bool UBox3DFloodingComponent::EnsureInitialized()
 	{
 		// UE gravity is cm/s^2; Torricelli wants m/s^2.
 		const double GCmS2 = FMath::Abs(World->GetGravityZ());
-		GravityAccelMS2 = GCmS2 > 1.0 ? GCmS2 * Box3DMath::UEToMeters : 9.81;
+		GravityAccelMS2 = GCmS2 > 1.0 ? Box3DMath::ToB3Acceleration(GCmS2) : 9.81;
 	}
 
 	// Hull shape bounds in BODY-LOCAL space, mapped to UE cm. This mirrors
@@ -333,7 +333,7 @@ void UBox3DFloodingComponent::HandlePreStep(UBox3DWorldSubsystem& InSubsystem, i
 		{
 			continue; // hole above the surface ingests nothing (emergent counterplay)
 		}
-		const double HeadM = HeadCm * Box3DMath::UEToMeters;
+		const double HeadM = Box3DMath::ToB3Length(HeadCm);
 		const double AreaM2 = double(B.HoleAreaCm2) * 1.0e-4; // cm^2 -> m^2
 		// Q = Cd * A * sqrt(2 g h)  [m^3/s]
 		const double QM3S = double(DischargeCoefficient) * AreaM2 * FMath::Sqrt(2.0 * GravityAccelMS2 * HeadM);

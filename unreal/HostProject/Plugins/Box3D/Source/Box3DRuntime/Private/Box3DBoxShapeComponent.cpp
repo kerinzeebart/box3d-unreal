@@ -12,10 +12,8 @@ void UBox3DBoxShapeComponent::CreateBox3DShapes(UBox3DBodyComponent* Body, b3Bod
 	const b3ShapeDef Def = MakeShapeDef();
 	// Mirroring flips handedness but a box is mirror-symmetric, so only the
 	// extents need converting; the local offset transform carries the rest.
-	const b3BoxHull Hull = b3MakeBoxHull(
-		float(HalfExtent.X * Box3DMath::UEToMeters),
-		float(HalfExtent.Y * Box3DMath::UEToMeters),
-		float(HalfExtent.Z * Box3DMath::UEToMeters));
+	const b3Vec3 Extent = Box3DMath::ToB3Extent(HalfExtent);
+	const b3BoxHull Hull = b3MakeBoxHull(Extent.x, Extent.y, Extent.z);
 
 	const FTransform Local = GetShapeLocalTransform();
 	if (Local.Equals(FTransform::Identity, 1e-6))

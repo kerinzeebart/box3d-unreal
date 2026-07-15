@@ -12,7 +12,7 @@ void UBox3DSphereShapeComponent::CreateBox3DShapes(UBox3DBodyComponent* Body, b3
 	const b3ShapeDef Def = MakeShapeDef();
 	const b3Sphere Sphere = {
 		Box3DMath::ToB3Vector(GetShapeLocalTransform().GetLocation()),
-		float(Radius * Box3DMath::UEToMeters)
+		Box3DMath::ToB3Length(Radius)
 	};
 	TrackBox3DShape(b3CreateSphereShape(BodyId, &Def, &Sphere));
 }

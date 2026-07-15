@@ -298,10 +298,11 @@ bool UBox3DBuoyancyComponent::EnsureInitialized()
 		}
 	}
 
-	const FVector SizeUE(
-		FMath::Abs(Aabb.upperBound.x - Aabb.lowerBound.x) * Box3DMath::MetersToUE,
-		FMath::Abs(Aabb.upperBound.y - Aabb.lowerBound.y) * Box3DMath::MetersToUE,
-		FMath::Abs(Aabb.upperBound.z - Aabb.lowerBound.z) * Box3DMath::MetersToUE);
+	const b3Vec3 SizeB3 = {
+		FMath::Abs(Aabb.upperBound.x - Aabb.lowerBound.x),
+		FMath::Abs(Aabb.upperBound.y - Aabb.lowerBound.y),
+		FMath::Abs(Aabb.upperBound.z - Aabb.lowerBound.z) };
+	const FVector SizeUE = Box3DMath::ToUEExtent(SizeB3);
 
 	// Aabb is already body-local, so its centre converts straight into the
 	// local-frame offset used below — no world transform round-trip needed.
