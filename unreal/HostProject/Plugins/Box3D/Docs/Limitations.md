@@ -1,4 +1,11 @@
-# Box3D for Unreal — Current Limitations & Known Issues
+# Box3D Plugin — Current Limitations & Known Issues
+
+Last verified against commit 1cf824c (2026-07-17).
+
+> **Naming note:** the product name is under review and not final. The plugin
+> folder is `Plugins/Box3D`, the `.uplugin` FriendlyName currently reads
+> "Pharaon Physics", and the README quickstart uses "Box3D-UMCP". This document
+> refers to "the Box3D plugin" after the plugin folder name throughout.
 
 Written for the working in-house build (UE 5.8, macOS). Ordered roughly by how
 likely they are to affect you. Nothing here is hidden — if a section says "not
@@ -29,58 +36,86 @@ implemented," it means the code isn't there yet, not that it's undocumented.
   **unvalidated pending validation on a Windows machine.**
 - **Linux** has a lib slot in `Box3DLibrary.Build.cs` but no lib is built or
   verified.
-- The library is only linked on Win64/Mac/Linux; packaging for iOS/Android/console
-  fails at link with undefined `b3*` symbols. There is no `SupportedTargetPlatforms`
-  allowlist in the `.uplugin` yet.
+- The library is only linked on Win64/Mac/Linux. The `.uplugin` now declares a
+  `SupportedTargetPlatforms` allowlist (`Win64`, `Mac`, `Linux`), so other
+  platforms (iOS/Android/console) are excluded up front rather than failing at
+  link with undefined `b3*` symbols.
 
 ## Blueprint API — partial
 
 Runtime physics **is** now exposed to Blueprint (see
 [Usage → Blueprint surface](Usage.md#blueprint--scripting-surface)): impulses,
 force, **torque, angular impulse**, linear/angular velocity get-set, sleep
-control, mass, a `LineTraceSingle` ray cast returning `FBox3DHitResult`, and
-per-body **contact-begin / contact-end** delegates. Still missing:
+control, mass, a `LineTraceSingle` ray cast returning `FBox3DHitResult`,
+per-body **contact-begin / contact-end** delegates, a per-body **hit** delegate
+(`OnBox3DHit`, above-threshold collision impacts, with `SetHitEventsEnabled`
+to toggle live), and runtime joint **`AttachTo` / `Detach`**. Still missing:
 
 - **Sensor events** in Blueprint — only the native C++ `OnSensorEvents` delegate
-  exists (contact events are now exposed).
+  exists (contact and hit events are exposed).
 - Component authoring properties are still `BlueprintReadOnly` (set in the
   Details panel, not writable from graphs at runtime).
 - No overlap/sweep queries (only single-line ray casts). Joints are **authored**
-  as components, not graph nodes — but the revolute joint's current angle is
-  readable from Blueprint via `GetCurrentAngleDegrees` (see [Joints](#joints) —
-  revolute only so far).
+  as components, not graph nodes — but a joint can be attached/released at
+  runtime via `AttachTo`/`Detach`, and the revolute joint's current angle is
+  readable from Blueprint via `GetCurrentAngleDegrees` (see [Joints](#joints)).
 
 ## Joints
 
-The Box3D C library has 7 joint types. **One is exposed so far:**
-`UBox3DRevoluteJointComponent` (hinge) on a reusable `UBox3DJointComponent` base
-(see [Usage → Joints](Usage.md#joints)). Its current hinge angle is readable from
-Blueprint via the `BlueprintCallable` `GetCurrentAngleDegrees`. Still to do:
+The Box3D C library has 7 joint types. **Two are exposed so far** on a reusable
+`UBox3DJointComponent` base (see [Usage → Joints](Usage.md#joints)):
 
-- **Revolute motor** — angle limits are done (`bEnableLimit` + Lower/Upper, with
-  the handedness-of-angle sign verified by a functional test); a drive motor
-  (speed + max torque) is still to add (its speed sign needs the same care).
-- **The other six types** — distance, prismatic, spherical, weld, wheel, motor —
-  each a small subclass of the same base, following the revolute pattern.
+- `UBox3DRevoluteJointComponent` (hinge) — angle limits are done
+  (`bEnableLimit` + Lower/Upper, with the handedness-of-angle sign verified by
+  a functional test), and its current hinge angle is readable from Blueprint
+  via the `BlueprintCallable` `GetCurrentAngleDegrees`.
+- `UBox3DDistanceJointComponent` — rigid rod, soft spring
+  (hertz + damping ratio), min/max length limit, and a **motor** (powered
+  winch: motor speed + max force).
+
+Still to do:
+
+- **Revolute motor** — a drive motor (speed + max torque) for the hinge is
+  still to add (its speed sign needs the same handedness care as the limits).
+  The distance joint already has its motor.
+- **The other five types** — prismatic, spherical, weld, wheel, motor — each a
+  small subclass of the same base, following the existing pattern.
 - **World anchor** — pin-to-world is done by connecting to a Static body; there
   is no implicit world-anchor shortcut yet.
 
 ## Authoring / shapes
 
-- **Auto-shape is box-only.** When you add a `Box3DBodyComponent` with no shape
-  children, a collision shape is auto-derived only if the driven component is a
-  `UStaticMeshComponent`, and only as a **box hull from the mesh's local bounds**.
-  There is no convex-hull, per-poly, sphere, or capsule auto-derivation. A concave
-  or round mesh gets a box approximation.
-- A **dynamic body with no shapes and no auto-shape** (e.g. a body component on a
-  non-mesh component) gets Box3D's default unit mass and **no collision**; a
-  warning is logged. It will fall through everything.
+- **Auto-shape derives from authored simple collision, with two fallbacks.**
+  When a `Box3DBodyComponent` has no explicit Box3D shape children:
+    - If the driven component is a primitive with **authored simple collision**
+      (`UBodySetup`), Box3D shapes are derived from it in deterministic
+      sphere → box → capsule → convex order. Query-only elements are excluded;
+      unsupported element types (tapered capsules, level sets, skinned
+      geometry, triangle meshes) are skipped with a warning — only sphere, box,
+      capsule, and convex are auto-derived.
+    - A static mesh with **no simple collision at all** falls back to a **box
+      hull from the mesh's local bounds**.
+    - If the driven component is not a primitive (the `ABox3DBodyActor`
+      pattern: body-component root + visual-only child mesh), auto-shape falls
+      back to the **first child `UStaticMeshComponent`** (breadth-first) and
+      derives from that. v1 caveat: the child is assumed to sit at the body's
+      origin (identity relative transform) — the same offset limitation as
+      explicit shape children below.
+  There is still **no per-poly/triangle-mesh, terrain, or skeletal**
+  auto-derivation; a concave mesh without authored simple collision gets a box
+  approximation of its bounds.
+- A **dynamic body with no shapes and no auto-shape source** (no authored
+  collision and no mesh anywhere to derive from) gets Box3D's default unit mass
+  and **no collision**; a warning is logged. It will fall through everything.
 - **Explicit shape-child offset caveat (v1):** an explicit shape child computes
   its local offset relative to the **body component**, not the driven root. When
   the body drives the owner's root, keep the body component at the root origin or
   shape offsets are biased. The auto-shape path is unaffected.
-- The visual mesh on `ABox3DBodyActor` is **not** auto-sized to the collision
-  shapes — you size the mesh yourself.
+- `ABox3DBodyActor` now ships with a **default engine cube mesh**
+  (`/Engine/BasicShapes/Cube.Cube`), so a freshly placed body actor is visible
+  and simulates immediately; swapping the mesh re-derives collision via the
+  child-mesh auto-shape. The visual mesh is still **not** auto-sized to match
+  **explicit** shape children — with explicit shapes you size the mesh yourself.
 
 ## Simulation model
 
@@ -88,8 +123,12 @@ Blueprint via the `BlueprintCallable` `GetCurrentAngleDegrees`. Still to do:
   in a non-playing editor world; a `Box3DBodyComponent` does nothing until you
   press Simulate/Play. (Up to 128 independent Box3D worlds are supported by the
   library.)
-- **Fixed 60 Hz step**, read once at world creation from `box3d.Hz`. Changing the
-  CVar mid-session has no effect until the next world is created.
+- **Fixed 60 Hz step (default)**, read once at world creation from `box3d.Hz`.
+  Simulation Hz, substeps, workers, gravity policy, hit-event threshold, debug
+  draw, and the smoke test are also editable in **Project Settings → Plugins →
+  Box3D-UMCP** (CVar-backed). Changing the step-rate values mid-session has no
+  effect until the next world is created (restart Play/Simulate); debug draw is
+  read live.
 - **Instanced bodies do not interpolate** — they snap to the latest fixed-step
   pose each frame. Per-body `Box3DBodyComponent`s do interpolate.
 - Editor gizmo write-back during Simulate **teleports** the body and **zeroes its
@@ -104,17 +143,22 @@ Blueprint via the `BlueprintCallable` `GetCurrentAngleDegrees`. Still to do:
   implemented.** The native Box3D deterministic recording/replay APIs
   (`b3World_StartRecording`, `.b3rec` files, `b3RecPlayer`) exist in the library
   but are not wired into an Unreal import path.
-- Recorded takes have used a 24 fps display rate; 60 fps (so keys land on
-  simulation frames) is desired but not enforced.
+- The auto-record path now **sets the take frame rate to 60 fps** (matching the
+  fixed simulation step, so keys land on simulation frames) instead of the
+  Take Recorder default of 24 fps.
 
 ## Demos
 
-- **Four** scenes are ported (box stack, falling boxes, large pyramid, dominoes)
-  out of the ~150 upstream samples. There is **no in-editor demo picker/registry**
-  — you place a demo actor by class.
+- **Four** upstream sample scenes are ported (box stack, falling boxes, large
+  pyramid, dominoes) out of the ~150 upstream samples. There is **no in-editor
+  demo picker/registry** — you place a demo actor by class.
 - Ported demos are the **mirror image** of the upstream sample (Y is mirrored);
   irrelevant for these symmetric scenes but worth knowing if you compare
   side-by-side with the Box3D samples app.
+- Separately from the sample ports, the `Box3DDemos` module also contains the
+  **Pharaon boat tech demo** (ship pawns, cannon combat, hull damage) built on
+  the `Box3DWater` module (buoyancy/flooding); it is demo content, not part of
+  the core runtime API.
 
 ## Resolved notes
 
@@ -138,6 +182,9 @@ Blueprint via the `BlueprintCallable` `GetCurrentAngleDegrees`. Still to do:
   importer).
 - Phase 4 polish. Windows support is **in progress** — the DLL export path is
   implemented but not yet built/validated on Windows (see [Platforms](#platforms)).
-- Marketplace/Fab readiness (copyright headers, icon, `.uplugin` metadata,
-  bundled LICENSE, third-party declaration) — in progress; not all items are in
-  place yet.
+- Marketplace/Fab readiness — mostly done: per-file copyright headers, bundled
+  `LICENSE`, `Docs/ThirdPartyNotices.md`, and `.uplugin` metadata
+  (`EngineVersion`, `SupportedTargetPlatforms`, `CreatedBy`, `DocsURL`,
+  `VersionName` 0.2.0) are in place. Still missing: a plugin icon
+  (`Resources/Icon128.png` — no `Resources/` directory exists), and the final
+  product-name decision (see the naming note at the top).
