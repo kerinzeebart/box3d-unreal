@@ -170,6 +170,40 @@ namespace
 		return Aggregate.TaperedCapsuleElems.Num() + Aggregate.LevelSetElems.Num() + Aggregate.SkinnedLevelSetElems.Num() +
 			Aggregate.MLLevelSetElems.Num() + Aggregate.SkinnedTriangleMeshElems.Num();
 	}
+
+	// First static-mesh descendant (with a mesh assigned) attached under Root,
+	// breadth-first for a deterministic, predictable pick. Used when the driven
+	// component is itself a non-primitive body (the ABox3DBodyActor pattern:
+	// body-component root + visual-only child mesh) so auto-shape can still reach
+	// the mesh the actor actually shows.
+	UStaticMeshComponent* FindAutoShapeChildMesh(const USceneComponent* Root)
+	{
+		TArray<USceneComponent*> Queue;
+		for (USceneComponent* Child : Root->GetAttachChildren())
+		{
+			Queue.Add(Child);
+		}
+		for (int32 Index = 0; Index < Queue.Num(); ++Index)
+		{
+			USceneComponent* Child = Queue[Index];
+			if (!Child)
+			{
+				continue;
+			}
+			if (UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Child))
+			{
+				if (Mesh->GetStaticMesh())
+				{
+					return Mesh;
+				}
+			}
+			for (USceneComponent* Grandchild : Child->GetAttachChildren())
+			{
+				Queue.Add(Grandchild);
+			}
+		}
+		return nullptr;
+	}
 }
 
 bool UBox3DBodyComponent::HasValidBody() const
@@ -288,7 +322,8 @@ void UBox3DBodyComponent::CreateBody()
 
 	if (BodyType == EBox3DBodyType::Dynamic && Shapes.Num() == 0 && !bHasAutoShape)
 	{
-		UE_LOG(LogBox3D, Warning, TEXT("%s: dynamic body has no shape components yet; it will not collide until shapes register"),
+		UE_LOG(LogBox3D, Warning,
+			TEXT("%s: dynamic body has no collision shape and no mesh to derive one from; it will not collide. Assign a Static Mesh to the driven/child mesh component, or add a UBox3DShapeComponent child."),
 			*GetPathName());
 	}
 
@@ -451,12 +486,39 @@ void UBox3DBodyComponent::HandleDrivenTransformUpdated(
 
 bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
 {
-	UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Driven);
+	// Preferred: the driven component itself carries the collision (mesh-as-root
+	// authoring, Place-Actors cubes, C++ demos).
+	if (DeriveAutoShapesFromComponent(Driven))
+	{
+		return true;
+	}
+
+	// Fallback for the ABox3DBodyActor pattern: the UBox3DBodyComponent is the
+	// actor root and the mesh is a visual-only CHILD, so the driven component is
+	// not a primitive. Derive collision from the first child static mesh instead,
+	// otherwise a placed/Blueprint block gets a shapeless body that never
+	// simulates. v1: the child is assumed to sit at the body's origin (identity
+	// relative transform) — the same offset limitation documented for explicit
+	// shape children; ABox3DBodyActor attaches its mesh at identity.
+	if (UStaticMeshComponent* ChildMesh = FindAutoShapeChildMesh(Driven))
+	{
+		UE_LOG(LogBox3D, Log,
+			TEXT("%s: driven component %s has no collision; deriving auto-shape from child mesh %s"),
+			*GetPathName(), *Driven->GetName(), *ChildMesh->GetName());
+		return DeriveAutoShapesFromComponent(ChildMesh);
+	}
+
+	return false;
+}
+
+bool UBox3DBodyComponent::DeriveAutoShapesFromComponent(USceneComponent* Source)
+{
+	UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Source);
 	const UBodySetup* BodySetup = Primitive ? Primitive->GetBodySetup() : nullptr;
 	if (BodySetup && BodySetup->AggGeom.GetElementCount() > 0)
 	{
 		const int32 ShapeCount = CreateSimpleCollisionShapes(
-			BodyId, *BodySetup, Driven->GetComponentTransform().GetScale3D(), bEnableHitEvents);
+			BodyId, *BodySetup, Source->GetComponentTransform().GetScale3D(), bEnableHitEvents);
 		const int32 UnsupportedCount = GetUnsupportedSimpleCollisionElementCount(BodySetup->AggGeom);
 		if (UnsupportedCount > 0)
 		{
@@ -473,7 +535,7 @@ bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
 		return ShapeCount > 0;
 	}
 
-	const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Driven);
+	const UStaticMeshComponent* MeshComponent = Cast<UStaticMeshComponent>(Source);
 	if (!MeshComponent || !MeshComponent->GetStaticMesh())
 	{
 		return false;
@@ -482,7 +544,7 @@ bool UBox3DBodyComponent::TryCreateAutoShape(USceneComponent* Driven)
 	// Box hull from the mesh's local-space bounds, scaled into world size.
 	// A box is mirror-symmetric, so only extents and the center offset convert.
 	const FBox Bounds = MeshComponent->GetStaticMesh()->GetBoundingBox();
-	const FVector Scale = Driven->GetComponentTransform().GetScale3D().GetAbs();
+	const FVector Scale = Source->GetComponentTransform().GetScale3D().GetAbs();
 	const FVector HalfExtentUE = Bounds.GetExtent() * Scale;
 	const FVector CenterUE = Bounds.GetCenter() * Scale;
 

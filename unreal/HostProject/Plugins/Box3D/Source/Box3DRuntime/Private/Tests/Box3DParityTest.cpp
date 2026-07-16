@@ -8,6 +8,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Box3DBodyActor.h"
 #include "Box3DBodyComponent.h"
 #include "Box3DBoxShapeComponent.h"
 #include "Box3DMath.h"
@@ -248,6 +249,119 @@ bool FBox3DParityAutoShapeTest::RunTest(const FString& Parameters)
 
 		// 100 cm cube resting on the slab: actor root at half height.
 		bOk &= TestEqual(TEXT("Cube actor rests at half height"), CubeActor->GetActorLocation().Z, 50.0, 2.0);
+	}
+
+	DestroyParityTestWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DParityBodyActorAutoShapeTest, "Box3D.Parity.AutoShapeFromBodyActorMesh", Box3DParityTestFlags)
+bool FBox3DParityBodyActorAutoShapeTest::RunTest(const FString& Parameters)
+{
+	// ABox3DBodyActor is the convenience actor that a placed or Blueprint block
+	// (e.g. BP_ImpulseCube) derives from: a UBox3DBodyComponent ROOT with a
+	// visual-only child mesh and NO explicit shape children. The driven
+	// component is the non-primitive body, so the auto-shape path must reach the
+	// child mesh; otherwise the body has no collision, falls through the world,
+	// and the block "does not fall right" (the reported bug).
+	UWorld* World = CreateParityTestWorld(TEXT("Box3DParityBodyActorAutoShape"));
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+
+		SpawnGroundSlab(World);
+
+		UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		if (!TestNotNull(TEXT("Engine cube mesh loaded"), CubeMesh))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+
+		// Deferred spawn so the mesh is assigned BEFORE BeginPlay/CreateBody,
+		// matching a Blueprint whose mesh is authored at edit time.
+		const FTransform SpawnTransform(FVector(0, 0, 200.0));
+		ABox3DBodyActor* Actor = World->SpawnActorDeferred<ABox3DBodyActor>(
+			ABox3DBodyActor::StaticClass(), SpawnTransform);
+		if (!TestNotNull(TEXT("Body actor spawned"), Actor))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+		Actor->GetMeshComponent()->SetStaticMesh(CubeMesh);
+		Actor->FinishSpawning(SpawnTransform);
+
+		UBox3DBodyComponent* Body = Actor->GetBodyComponent();
+		bOk &= TestTrue(TEXT("Body valid after spawn"), Body->HasValidBody());
+		bOk &= TestTrue(TEXT("Auto-shape derived a collision shape from the child mesh"),
+			b3Body_GetShapeCount(Body->GetBodyId()) > 0);
+
+		for (int32 i = 0; i < 240; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		// 100 cm engine cube resting on the slab: actor root at half height.
+		bOk &= TestEqual(TEXT("Body-actor cube rests at half height instead of falling through"),
+			Actor->GetActorLocation().Z, 50.0, 2.0);
+	}
+
+	DestroyParityTestWorld(World);
+	return bOk;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBox3DParityBodyActorDefaultMeshTest, "Box3D.Parity.BodyActorHasDefaultVisibleMesh", Box3DParityTestFlags)
+bool FBox3DParityBodyActorDefaultMeshTest::RunTest(const FString& Parameters)
+{
+	// Dropping an ABox3DBodyActor (or a BP subclass) with NOTHING configured must
+	// yield a VISIBLE, colliding block: the actor ships with a default mesh, so it
+	// renders in the editor and the child-mesh auto-shape derives collision from
+	// it. This is the "can't see the block / block does nothing" fix — no manual
+	// mesh assignment required.
+	UWorld* World = CreateParityTestWorld(TEXT("Box3DParityBodyActorDefaultMesh"));
+
+	bool bOk = true;
+	{
+		UBox3DWorldSubsystem* Subsystem = World->GetSubsystem<UBox3DWorldSubsystem>();
+		if (!TestNotNull(TEXT("Subsystem"), Subsystem))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+
+		SpawnGroundSlab(World);
+
+		// Plain spawn, no configuration: the constructor's default mesh is present
+		// before BeginPlay, so CreateBody can auto-derive a shape from it.
+		ABox3DBodyActor* Actor = World->SpawnActor<ABox3DBodyActor>(
+			ABox3DBodyActor::StaticClass(), FTransform(FVector(0, 0, 200.0)));
+		if (!TestNotNull(TEXT("Body actor spawned"), Actor))
+		{
+			DestroyParityTestWorld(World);
+			return false;
+		}
+
+		bOk &= TestTrue(TEXT("Body actor ships with a default visible mesh"),
+			Actor->GetMeshComponent()->GetStaticMesh() != nullptr);
+
+		UBox3DBodyComponent* Body = Actor->GetBodyComponent();
+		bOk &= TestTrue(TEXT("Body valid after spawn"), Body->HasValidBody());
+		bOk &= TestTrue(TEXT("Auto-shape derived from the default mesh"),
+			b3Body_GetShapeCount(Body->GetBodyId()) > 0);
+
+		for (int32 i = 0; i < 240; ++i)
+		{
+			Subsystem->Tick(1.0f / 60.0f);
+		}
+
+		bOk &= TestEqual(TEXT("Default-mesh body rests at half height instead of doing nothing"),
+			Actor->GetActorLocation().Z, 50.0, 2.0);
 	}
 
 	DestroyParityTestWorld(World);

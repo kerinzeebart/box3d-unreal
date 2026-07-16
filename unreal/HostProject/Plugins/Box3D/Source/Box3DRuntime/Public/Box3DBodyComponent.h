@@ -236,6 +236,7 @@ private:
 	void ApplySimTransform(const FTransform& NewTransform);
 	void HandleDrivenTransformUpdated(USceneComponent* UpdatedComponent, EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport);
 	bool TryCreateAutoShape(USceneComponent* Driven);
+	bool DeriveAutoShapesFromComponent(USceneComponent* Source);
 
 	b3BodyId BodyId = b3_nullBodyId;
 	FBox3DBodyUserData UserData;
